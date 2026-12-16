@@ -6,37 +6,61 @@ proposed starting points, not measurements.
 ## Done
 
 - Local fork at upstream `4ddb9ab`, with no publishing remote.
-- Upstream Python tests run on `desktop`. In a sandbox, all passed or were skipped
-  except one, which is caused by the sandbox: its test file passes outside it.
-- The Rust and macOS tests have not been run.
+- Built Freefall on Omarchy. On 2026-12-16, 4,356 Python tests passed and
+  44 skipped. All 108 Rust checks for Linux, client core and protocol passed,
+  including the isolated Xvfb run.
 
-## Milestone 0: can it see and act on this machine?
+## Milestone 0: what can Freefall see and do on Omarchy?
 
-No picker work. Use Freefall as it is.
+[Results on stable Omarchy](MILESTONE-0.md) · Partial pass. The browser and
+native button checks passed on XWayland. The app shortcut remains blocked.
+Use stock Freefall for this milestone.
 
-- [ ] Find out how to make Chromium and one Electron app expose their controls.
-- [ ] Build the Linux client and share one window through the Hyprland portal.
-- [ ] Confirm that the list of controls reaches the planner.
-- [ ] Press one harmless button in a test window.
+- [x] Check for the [Omarchy agent commands](DESIGN.md#omarchy-is-the-only-desktop-target)
+      on stable. Record which controls they can expose if available. Keep the
+      user's desktop distinct from an agent workspace.
+- [x] Inventory live desktop bindings and app shortcuts separately.
+- [ ] Verify the active app and the effect of one harmless shortcut through Freefall.
+- [x] Find out how to make Chromium and one Electron app expose their controls.
+- [x] Build the Linux client and share one window through the Hyprland portal.
+- [x] Confirm that the list of controls reaches the planner.
+- [x] Press one harmless button each in a browser page and a native app.
 
-**Pass:** one browser page and one native app give a named list of controls, and one
-press works in each.
-**If not:** choose between adding a Hyprland input method (Opensky uses `grim`,
-`wtype` and `wlrctl`) and using another platform.
+**Pass:** verify a shortcut in the intended window. One browser page and one
+native app give a named list of controls, and one press works in each.
+**If not:** identify the missing Omarchy capability (observation, focus or
+input) before deciding what to add. Keep the desktop target fixed.
 
-## Milestone 1: does the small model beat text matching?
+## Milestone 1: which steps benefit from a decision model?
 
-Offline only. No changes to the planner loop.
+Replay saved cases without driving the desktop or changing the planner loop.
+Keep automated tests offline. Run hosted comparisons as separate experiments
+using only synthetic or public examples. Send the target and options, with no
+screenshots, private labels or text to type.
 
-- [ ] Collect about 300 cases: a list of controls, an instruction and the right answer.
-      Include rewordings, duplicate names and controls that are not there. Use
-      invented or public pages, not private screens.
-- [ ] Compare text matching, the small model, and the planner choosing from the list.
-- [ ] Measure how often the right control is in the shortlist at all.
+- [ ] Start with about 300 cases. Label the correct option or "none of these".
+      Separate desktop bindings, focused app shortcuts and visible controls.
+      Include paraphrases, similar actions, duplicate labels, focus changes and
+      absent targets. Hold out entire tasks so rewordings stay together.
+- [ ] Measure how often the correct option makes the shortlist. Compare known
+      shortcuts and text matching with the same baseline plus a model for
+      unresolved cases. Give each model the same candidates. Include the planner
+      as a reference. Report results both overall and on the unresolved cases.
+- [ ] Start with [hosted open models](DECISIONS.md). Compare Elephant, Bison
+      and Joey on the same cases. Verify option probabilities and abstention on
+      a few synthetic examples first. Keep the picker separate from the safety
+      decider. No GPU setup is needed to run this comparison.
+- [ ] Tune a threshold for each model on separate examples. On held-out tasks,
+      report accepted, wrong and deferred counts, error among accepted picks,
+      and uncertainty. Expand the sample if the error estimate is too imprecise.
+- [ ] Measure median and 95th percentile time from request to usable choice,
+      including network time. Separate cold starts. Record model version,
+      quantization, peak memory where measurable, and cost per correct pick.
 
-**Pass:** at most 2% wrong among the picks it accepts, at least 20 points more steps
-handled than text matching at that error rate, and 95% of picks under 300 ms.
-**If not:** use text matching for `pick`, or stop.
+**Proposed targets:** at most 2% wrong among accepted picks, at least 20 percentage
+points more steps handled overall than shortcuts and text matching at that error
+rate, and 95% of picks under 300 ms.
+**If not:** use shortcuts and text matching, or stop.
 
 ## Milestone 2: does `pick` work in a dry run?
 
@@ -55,10 +79,10 @@ handled than text matching at that error rate, and 95% of picks under 300 ms.
 **Pass:** at least 30% fewer planner calls, shorter total time, and no more wrong
 actions.
 
-## Decisions for Will
+## Scope and open decisions
 
 | Decision | Recommendation |
 | --- | --- |
-| Target machine | `desktop` (Omarchy). The Fleet inventory lists no Mac, which is Freefall's main platform. |
-| Where the small model runs | Try a 4B model on `trace-host` (RTX 3080 Ti), if it fits beside the services there. `gpu-host-24g` reported about 0.5 GiB of free GPU memory, and its server returned 404 for the completions endpoint. `laptop` was offline. |
+| Desktop | Omarchy only. Start on `desktop`. |
+| Model and hosting | Try an API first. Choose after measuring it against shortcuts and matching. Recheck the winner if served locally. |
 | Publishing | Stay local until milestone 1 passes. A GitHub fork of a public repository is public. |

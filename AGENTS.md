@@ -1,11 +1,13 @@
 # Tandem: instructions for agents
 
 Tandem is a private working fork of [Freefall](https://github.com/walidboulanouar/freefall).
-It adds one idea from [localdive](https://github.com/EschatiaLabs/localdive): a small
-local model that picks on-screen controls from a list and reports how sure it is.
+It explores one idea from [localdive](https://github.com/EschatiaLabs/localdive).
+A small model picks on-screen controls from a list and reports how sure it is.
 
-**Status: design only.** Do not write product code until Will approves starting
-milestone 0 in [tandem/PLAN.md](tandem/PLAN.md). Read [tandem/DESIGN.md](tandem/DESIGN.md) first.
+**Status: milestone 0.** Read [the design](tandem/DESIGN.md) and
+[the Omarchy results](tandem/MILESTONE-0.md) first. Stock Freefall cannot
+send an app shortcut here. Resolve that step in [the plan](tandem/PLAN.md)
+before starting the picker.
 
 ## Rules for the fork
 

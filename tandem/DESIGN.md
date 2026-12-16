@@ -1,14 +1,45 @@
 # Tandem design
 
-Status: proposal, 2026-12-16. Nothing here is built.
+The picker is a proposal. [Milestone 0](MILESTONE-0.md) tested stock Freefall
+on Omarchy on 2026-12-16.
 
 ## The idea
 
-A large model plans the task and names each control in words. A small local model
-finds that control on the current screen. When the small model is unsure, the large
-model looks again.
+A large model plans the task and names each target in words. At each step Tandem
+looks for that target in the current app or desktop. If the match is uncertain,
+the planner looks again. We will compare simple matching, local models and hosted
+decision models before choosing how to do this.
 
 The name comes from tandem skydiving: two jumpers, one harness.
+
+## Omarchy is the only desktop target
+
+Use the live Hyprland bindings, including user overrides, for desktop actions.
+On `desktop`, 247 of 256 bindings had descriptions on 2026-12-16. For example,
+switching to workspace 3, moving a window there and moving it there silently
+have distinct bindings. A unique, known shortcut may need no model call.
+
+App shortcuts depend on focus. This machine also has a list of 74 Chrome
+shortcuts. It can tell us how to reopen a closed tab. It cannot tell us which
+Save button belongs to the open dialog. For that we still need current app
+controls. Measure these cases separately. A binding description alone does
+not authorize execution. Only use actions Freefall can check and execute.
+
+Omarchy's [quattro branch](https://github.com/omacom/omarchy/tree/29239a5bd91041f408aa17ce07e92cb4f918c2bb/default/computer/omarchy_computer)
+already has two useful interfaces. Neither shipped on this desktop's 4.6.1-1
+installation when checked on 2026-12-16.
+
+- [`omarchy agent computer`](https://github.com/omacom/omarchy/blob/29239a5bd91041f408aa17ce07e92cb4f918c2bb/default/agents/skills/omarchy-computer/SKILL.md)
+  lists numbered controls with roles, names, states and row context. It can
+  reject a changed control or report multiple matches. It defaults to an
+  agent workspace. Operating the user's current window requires foreground mode.
+- [`omarchy agent browser`](https://github.com/omacom/omarchy/blob/29239a5bd91041f408aa17ce07e92cb4f918c2bb/bin/omarchy-agent-browser)
+  lists page controls in a separate Chromium instance. Access to that browser
+  does not establish access to an existing signed-in tab.
+
+Check the installed commands before building an Omarchy input method. Use
+their control descriptions as examples for the evaluation now. Test what the
+native name matcher can resolve before spending a model call on the same task.
 
 ## What this should improve
 
@@ -34,7 +65,7 @@ actions than unmodified Freefall.
 flowchart TD
     P[Planner writes: pick press 'Export as PDF'] --> L[Read the current list of controls]
     L --> S[Shortlist up to 19 controls, plus 'none of these']
-    S --> C[Small model answers with one letter]
+    S --> C[Match by text or ask a decision model]
     C --> Q{Sure enough?}
     Q -->|yes| G[Becomes press #N and enters the existing safety gate]
     G --> E[Existing executor acts]
@@ -43,11 +74,12 @@ flowchart TD
 
 1. Wait for a list of controls that is newer than the last action.
 2. Build the shortlist. Controls in an open menu or dialog come first.
-3. Ask the small model for one token. Read the probability of each letter.
+3. Score the options. A localdive-style model scores one letter per option
+   from the first token. A hosted decision API can return probabilities directly.
 4. If it is sure, turn the step into an ordinary `press #N` or `type #N "..."`.
 5. If it is not, stop the rest of the plan and go back to the planner.
 
-The planner chooses the verb and supplies the text. The small model only chooses
+The planner chooses the verb and supplies the text. The picker only chooses
 *which control*. This is narrower than localdive, where the small model also decides
 what to do next. It avoids two localdive limits: one typed text per task, and no
 overall plan.
@@ -57,7 +89,7 @@ overall plan.
 | Need | What already exists | What is missing |
 | --- | --- | --- |
 | A step that hands work to a second model | `point "..."` and `Brain._point` in `brain/loop.py`. Each line it returns is checked by the gate. | A `pick` step built the same way |
-| Multiple-choice questions with probabilities | `decide/base.py`: `Question(kind="choice")`, `Answer.probabilities` | A backend that reads token probabilities from a local server |
+| Multiple-choice questions with probabilities | `decide/base.py`, OpenAI Decisions and TypeSafe Jev adapters | Test hosted choices and compare with local first-token probabilities |
 | Numbered controls | `elements.py`: up to 150 per screen | A shortlist builder |
 | Refusing a control that changed | The client's `stale_target` check | Nothing |
 | A comparison without a model | `live/resolve.py` matches names by text | A test set |
@@ -79,22 +111,21 @@ The cost is upstream's pace: 50 commits in its first two days, 27 of them touchi
 
 ## Known risks
 
-1. **Apps may show no controls.** On 2026-12-16, Chromium and T3 Code on `desktop`
-   exposed no controls through Linux accessibility. Without a list, the picker cannot
-   work. Chromium may need to start with accessibility turned on; this is untested.
-2. **Freefall is unproven on Hyprland.** Its docs say the Wayland portals have not
-   been run. This desktop has no RemoteDesktop portal, which Freefall's pointer mode
-   needs on Wayland. That leaves its Background mode, which acts through
-   accessibility inside one app.
-3. **Text matching may be good enough.** If so, the small model is not worth adding.
+1. **A visible control may have no usable action.** With accessibility enabled,
+   Chromium exposed the test button but returned empty action names to Freefall.
+   Falkon exposed the same button twice. Check both identity and available actions.
+2. **Input depends on the session.** Hyprland shared individual windows but
+   its portal gave Freefall no confirmed stop keys. XWayland supported button
+   presses in two apps. The Linux command-line client cannot send shortcuts.
+3. **Shortcuts and text matching may be good enough.** If so, skip the model.
 4. **Confidence may mislead.** A probability of 0.9 is not proof of 90% accuracy.
    Set the threshold from measured results.
-5. **The replan check may interfere.** Freefall stops a plan when the screen changes
-   unexpectedly. A `pick` step expects change, so the two need a clear rule.
+5. **A retry can repeat a successful action.** Freefall missed a small counter
+   change after a press. Check fresh app state before repeating an action.
 6. **The command grammar exists twice.** The Rust port in `clients/brain/lines` is
    tested against the Python one, so a new verb must be added to both.
 
 ## Not in scope
 
 Voice changes, new overlays, training a model, a local-only planner, renaming the
-app, and letting the small model choose actions by itself.
+app, supporting other desktops and letting the picker choose actions by itself.
