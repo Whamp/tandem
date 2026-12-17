@@ -1,5 +1,7 @@
 # Milestone 2 · Persistent sessions
 
+Current results use [DeepSeek 1214 and Terra at low effort](PLANNERS.md).
+
 **The same ten verified steps took a median of 505 ms each, down from
 1,194 ms with the stock persistent client.** In the final run Gemini planned
 seven tasks inside active Freefall sessions. All seven reached the requested

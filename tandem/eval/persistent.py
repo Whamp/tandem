@@ -64,7 +64,8 @@ def plan_prompt(app: str, task: str, labels: Labels) -> str:
         state = "; ".join(v for _, v in labels if v in buttons or v in ("1", "Perform a Search"))
         rule = (
             "Search toggles the search panel. Close Menu hides the editing toolbar. Never close the app. "
-            "Predict a newly visible label. Known labels include 1 (page list), Perform a Search (search view), "
+            "Return only the exact newly visible label as the result, with no explanation. "
+            "Known labels include 1 (page list), Perform a Search (search view), "
             "Close Menu (editing toolbar), Edit Document (regular document)."
         )
     else:

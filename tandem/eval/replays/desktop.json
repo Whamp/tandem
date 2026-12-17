@@ -1,0 +1,61 @@
+{
+  "T3 Code": {
+    "actions": ["Find in terminal", "Find in current thread", "Search all threads", "Search archived threads", "Find on page in browser", "Toggle terminal drawer", "New Terminal", "New thread in current project", "Toggle main sidebar", "Toggle thread details"],
+    "outcomes": ["terminal visible", "new terminal created", "thread details visible", "search scoped to current thread", "search across threads", "search scoped to terminal", "browser find bar visible"],
+    "cases": [
+      ["t3-find", "The terminal and the browser are open beside this conversation. Find a word in just this conversation.", "Find in current thread", "search scoped to current thread"],
+      ["t3-terminal", "My existing terminal is hidden. Bring it back without starting another shell.", "Toggle terminal drawer", "terminal visible"],
+      ["t3-ambiguous", "Open search. The conversation, terminal and browser all have searchable text. No scope specified.", null, null]
+    ]
+  },
+  "Google Messages": {
+    "actions": ["Main menu", "Messages", "Start chat", "Options for the first conversation", "Options for the second conversation"],
+    "outcomes": ["conversation options visible", "recipient field visible", "Archived and Spam & blocked visible", "conversation list visible", "archived conversations visible"],
+    "cases": [
+      ["messages-menu", "From the conversation list, reveal the navigation choices that include the archive. Stop before entering it.", "Main menu", "Archived and Spam & blocked visible"],
+      ["messages-compose", "From the conversation list, open the recipient picker for a new conversation. Do not type or send anything.", "Start chat", "recipient field visible"],
+      ["messages-missing", "The drawer is closed. Go straight into the archive in one press. Merely showing the archive link is insufficient.", null, null]
+    ]
+  },
+  "Google Calendar": {
+    "actions": ["Next day", "Week", "Today, Wednesday, December 16", "Go back", "Search", "Previous day", "Day", "Clear search", "Main drawer"],
+    "outcomes": ["Tuesday, December 15", "Wednesday, December 16", "Thursday, December 17", "week grid visible", "search field visible"],
+    "cases": [
+      ["calendar-next", "In day view on Wednesday December 16, advance one day while keeping the same view.", "Next day", "Thursday, December 17"],
+      ["calendar-back", "In day view on Thursday December 17, go back one calendar day using the relative day control. Avoid the today shortcut.", "Previous day", "Wednesday, December 16"]
+    ]
+  },
+  "Chromium": {
+    "actions": ["Find text in the current page", "Next find match", "Previous find match", "Reopen the last closed", "History", "Downloads", "New tab", "Close tab"],
+    "outcomes": ["find bar visible", "chrome://history/", "chrome://downloads/", "new tab page", "most recently closed tab restored"],
+    "cases": [
+      ["browser-files", "Inspect the list of files this browser saved. Leave the current tab open.", "Downloads", "chrome://downloads/"],
+      ["browser-history", "I need the list of visited pages, not just the tab I closed most recently.", "History", "chrome://history/"]
+    ]
+  },
+  "Omarchy menu": {
+    "actions": ["Apps", "Appearance", "Trigger", "Setup", "Install", "Remove", "Update", "System"],
+    "outcomes": ["Theme, Background and Font visible", "application grid visible", "About, Lock and Logout visible", "Capture and Share visible", "Network and Region visible"],
+    "cases": [
+      ["menu-style", "From the root menu show where I can choose a typeface. Stop one level down without changing it.", "Appearance", "Theme, Background and Font visible"],
+      ["menu-power", "Reveal the choices for ending my desktop session. Leave the session running.", "System", "About, Lock and Logout visible"]
+    ]
+  },
+  "Omarchy Apps": {
+    "actions": ["Chromium", "Xournal++", "Document Viewer", "T3 Code", "T3 Code (Nightly)"],
+    "outcomes": ["Xournal++ focused", "T3 Code (Nightly) focused", "Document Viewer focused", "Chromium focused", "T3 Code stable focused"],
+    "cases": [
+      ["apps-notes", "Bring up the handwriting app for annotating a PDF.", "Xournal++", "Xournal++ focused"],
+      ["apps-nightly", "Bring up the nightly build of my coding assistant.", "T3 Code (Nightly)", "T3 Code (Nightly) focused"],
+      ["apps-missing", "Open Google Calendar directly from these launcher results, without another step.", null, null]
+    ]
+  },
+  "Quickshell": {
+    "actions": ["Open notification history", "Dismiss last notification", "Dismiss all notifications", "Toggle silencing notifications", "Audio", "Switch audio output", "Clipboard manager", "Calendar"],
+    "outcomes": ["OUTPUT and INPUT visible", "audio device changed", "notification history visible", "notification removed", "clipboard history visible", "calendar visible", "notifications silenced"],
+    "cases": [
+      ["shell-audio", "Show the panel for inspecting playback and microphone levels. Leave the active device alone.", "Audio", "OUTPUT and INPUT visible"],
+      ["shell-notices", "I missed a popup. Show earlier alerts without clearing any.", "Open notification history", "notification history visible"]
+    ]
+  }
+}

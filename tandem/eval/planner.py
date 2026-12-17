@@ -1,0 +1,51 @@
+"""Subscription planners for the persistent-session experiment only."""
+
+from typing import Any
+from uuid import uuid4
+
+import httpx
+
+from freefall.providers import chatgpt
+from freefall.types import Message
+
+DEEPSEEK = "deepseek-v4.1-flash"
+TERRA = "gpt-6.1-terra"
+GO_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
+EFFORTS = {DEEPSEEK: ("low", "high", "max"), TERRA: ("low", "medium", "high", "xhigh", "max", "ultra")}
+
+
+class Terra(chatgpt.ChatGPTProvider):
+    """Use Freefall's signed-in Codex client to return plans without command tools."""
+
+    def _thread_params(self, instructions: str) -> dict[str, Any]:
+        params = super()._thread_params("Return only the requested answer. Do not use tools.")
+        params["dynamicTools"] = []
+        return params
+
+
+async def plan(
+    prompt: str, *, effort: str, model: str = DEEPSEEK, terra: Terra | None = None, session: str | None = None
+) -> str:
+    """Request text via OpenCode Go (Agent Vault) or an explicitly selected Terra client."""
+    if model not in EFFORTS or effort not in EFFORTS[model]:
+        raise ValueError("Unsupported planner or effort")
+    if model == TERRA:
+        if terra is None or terra.model != TERRA or terra.effort != effort:
+            raise ValueError("Expected a matching Terra client")
+        return "".join([chunk async for chunk in terra.stream([Message("user", prompt)])]).strip()
+    async with httpx.AsyncClient(timeout=40) as client:
+        result = await client.post(
+            GO_URL,
+            headers={"x-opencode-session": session or str(uuid4())},
+            json={
+                "model": model,
+                "reasoning_effort": effort,
+                "messages": [{"role": "user", "content": prompt}],
+                "max_tokens": 4096,
+            },
+        )
+        result.raise_for_status()
+        reply = result.json()
+        if reply["model"] != model or reply["choices"][0]["finish_reason"] != "stop":
+            raise ValueError("Unexpected model or incomplete plan")
+        return reply["choices"][0]["message"]["content"].strip()

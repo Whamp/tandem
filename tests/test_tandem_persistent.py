@@ -9,7 +9,8 @@ from tandem.eval.replay import DATA
 
 
 def sessions(run):
-    rows = map(json.loads, (DATA / "sessions.jsonl").read_text().splitlines())
+    source = "low.jsonl" if run.endswith("-low") else "sessions.jsonl"
+    rows = map(json.loads, (DATA / source).read_text().splitlines())
     return {r["name"]: r for r in rows if r["run"] == run}
 
 
@@ -55,7 +56,8 @@ def test_session_stops_on_missing_action_wrong_page_and_no_visible_change():
         replay_session(wrong)
 
 
-def test_live_planner_reached_the_requested_states_in_order():
+@pytest.mark.parametrize("run", ["repeat", "go-low", "terra-low"])
+def test_live_planner_reached_the_requested_states_in_order(run):
     # Independent of the planner's output. In particular a direction check alone
     # cannot establish the right number of increments or that the page stayed put.
     pages = {
@@ -65,7 +67,7 @@ def test_live_planner_reached_the_requested_states_in_order():
         "xournal-end": [(4, 100), (4, 110)],
         "xournal-backtrack": [(4, 100), (1, 100)],
     }
-    runs = sessions("repeat")
+    runs = sessions(run)
     assert set(runs) == set(pages) | {"papers-search", "papers-edit"}
     for name, row in runs.items():
         assert len(replay_session(row)) == len(row["plan"])
@@ -75,7 +77,8 @@ def test_live_planner_reached_the_requested_states_in_order():
                 assert ["text", f"of 4, PDF Page {page}"] in screen
                 assert ["slider", f"{zoom}%"] in screen
         elif name == "papers-search":
-            assert row["missing"] == ["Close Menu", "1"]
+            if run == "repeat":
+                assert row["missing"] == ["Close Menu", "1"]
             assert row["plan"] == [["Search", "Perform a Search"], ["Search", "1"]]
             assert ["text", "1"] in screens[1] and ["text", "Perform a Search"] not in screens[1]
         else:

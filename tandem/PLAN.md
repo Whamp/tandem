@@ -73,6 +73,7 @@ rate, and 95% of picks under 300 ms.
 
 [Live checks and model comparisons](MILESTONE-2.md). Keep the picker out
 of the planner. [Persistent sessions](SESSIONS.md) now test planner-written expectations.
+[Subscription planner results](PLANNERS.md) cover DeepSeek 1214 and Terra at low effort.
 
 - [x] Require the expected change in the intended window before the next press.
       Check wrong destinations, unchanged screens and ambiguous observations.
