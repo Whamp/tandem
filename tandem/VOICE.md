@@ -57,6 +57,45 @@ including overlapping windows. Neither app isolation nor speaker identification
 is provided. One follow-up can wait. Stop interrupts pending work and cannot
 undo an action already sent.
 
+## T3 Code
+
+Turn on listening with **Super + Alt + V**. Try a request and a follow-up.
+
+- “In T3 Code, how many threads are running in the Tandem project?”
+- “Check the latest thread in the Tandem project.”
+- “Which model is running?”
+- “Ask that thread to summarize its progress.”
+- “Start a thread in the Tandem project to review the voice tests.”
+
+The planner can list projects, find top-level threads by title or status,
+read the six most recent messages, send a follow-up or start a thread.
+It gets a short handle for each thread. A follow-up can refer to the last
+thread read or the only result of a search. Ask for clarification if the
+target is ambiguous. A thread lookup does not switch windows.
+
+Freefall checks each `native` command. A send or launch displays the target
+and message for confirmation. It can start real agent work. After submission,
+Tandem reads the thread again to check for the message. An unverified result
+means delivery is uncertain. Check T3 before trying again. In dry run, no T3
+tool is called. T3 results can contain private text and are included in planner
+context and configured traces. The voice loop still uses the desktop for its
+initial view. It pauses screen updates while answering from T3 and rechecks
+the window before going back to desktop input.
+
+The [T3 adapter](t3.py) supports two [documented T3 interfaces](https://t3.codes/docs/outside-agents).
+
+- **This desktop** uses T3's same-host CLI. Tandem prefers the installed
+  version matching the running server. `~/.config/tandem/t3-projects.json`
+  maps spoken project titles to T3 project IDs. The initial catalog came from
+  `t3_project_list`. It is a snapshot. Add new projects to that file and restart
+  listening to make them available.
+- **Outside-agent MCP** uses an authenticated stdio bridge. To select it,
+  put a JSON array of the bridge executable and arguments in
+  `~/.config/tandem/t3-mcp.json`. The bridge owns authorization. Keep secrets
+  out of this file. This mode fetches projects from MCP and uses
+  `t3_thread_list`, `t3_thread_read`, `t3_thread_send` and `t3_thread_launch`.
+  It does not retry a failed tool call through the CLI.
+
 ## Show Tandem a correction
 
 1. Press **Super + Alt + X**. This interrupts the request and drops its queued

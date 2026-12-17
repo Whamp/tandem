@@ -19,11 +19,13 @@ from freefall.types import Frame
 from tandem.intent import TARGETS, WEB_APPS
 
 
-async def command_bytes(*args: str) -> bytes:
-    proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE)
+async def command_bytes(*args: str, stdin: bytes | None = None) -> bytes:
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdin=asyncio.subprocess.PIPE if stdin is not None else None, stdout=asyncio.subprocess.PIPE
+    )
     try:
         async with asyncio.timeout(10):
-            output, _ = await proc.communicate()
+            output, _ = await proc.communicate(stdin)
     finally:
         if proc.returncode is None:
             proc.kill()

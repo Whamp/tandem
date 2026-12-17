@@ -9,7 +9,7 @@ PanelWindow {
     anchors.top: true
     margins.top: 18
     implicitWidth: contents.implicitWidth + 40
-    implicitHeight: 46
+    implicitHeight: Math.max(46, contents.implicitHeight + 22)
     color: "transparent"
     mask: Region {}
     exclusionMode: ExclusionMode.Ignore
@@ -39,13 +39,13 @@ PanelWindow {
 
     Timer {
         id: reset
-        interval: 2600
+        interval: Math.max(2600, Math.min(12000, panel.message.length * 58))
         onTriggered: panel.message = panel.idle
     }
 
     Rectangle {
         anchors.fill: parent
-        radius: height / 2
+        radius: 23
         color: "#171b26"
         border.width: 1
         border.color: "#546072"
@@ -78,6 +78,7 @@ PanelWindow {
                 }
             }
             Text {
+                anchors.verticalCenter: parent.verticalCenter
                 text: "Tandem"
                 color: panel.accent
                 font.pixelSize: 16
@@ -91,6 +92,8 @@ PanelWindow {
                 text: panel.message
                 textFormat: Text.PlainText
                 width: Math.min(implicitWidth, 560)
+                wrapMode: Text.Wrap
+                maximumLineCount: 5
                 elide: Text.ElideRight
                 color: "#f1f4fc"
                 font.pixelSize: 16

@@ -119,7 +119,15 @@ async def capture(session, previous: Snapshot | None) -> Snapshot:
     window = await active_window()
     now = session.clock.now()
     (data, (width, height)), elements = await asyncio.gather(screenshot(window), accessible(window))
-    if (await active_window())["address"] != window["address"]:
+    current = await active_window()
+    if current["address"] != window["address"] and previous is None:
+        # The first accessibility query can outlast a focus switch. Start on a
+        # fresh image and let the next refresh supply its own control table.
+        window, elements = current, []
+        now = session.clock.now()
+        data, (width, height) = await screenshot(window)
+        current = await active_window()
+    if current["address"] != window["address"]:
         raise RuntimeError("Focus changed while capturing the desktop")
     frame = Frame(
         data,

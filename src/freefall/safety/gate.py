@@ -1410,6 +1410,13 @@ class SafetyGate:
         return None
 
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
+        if cmd.verb == "native":
+            text = cmd.args["text"]
+            if text.startswith(("t3 send ", "t3 start ")):
+                return self.text_rules(text) or Verdict("confirm", "send work to a T3 agent")
+            if text == "t3 projects" or text.startswith(("t3 list ", "t3 read ")):
+                return Verdict("allow", "read T3 Code state")
+            return Verdict("deny", "unsupported native operation")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
             v = self.text_rules(text)

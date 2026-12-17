@@ -33,7 +33,7 @@ def test_take_over_during_planning_and_resume_without_replaying_queue(tmp_path):
     started, cancelled, resumed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     seen = []
 
-    async def plan(record, names, terra, stop, status, previous, service, drive, observe, addressed):
+    async def plan(record, names, terra, stop, status, previous, service, drive, observe, addressed, t3_session):
         addressed()
         seen.append(record["transcript"])
         if len(seen) == 1:

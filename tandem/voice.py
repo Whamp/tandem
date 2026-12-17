@@ -29,6 +29,7 @@ from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_v
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
 from tandem.teaching import Teacher, sample
+from tandem.t3 import T3Code
 
 MODEL = "parakeet-unified-en-0.6b-Q8_0.gguf"
 HANDY_VAD = Path("/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf")
@@ -133,6 +134,7 @@ class VoiceSession:
         self.previous = ""
         self.stop = KillSwitch()
         self.teacher: Teacher | None = None
+        self.t3 = T3Code()
 
     async def handle(self, transcript: str, stt_ms: int, replay: bool) -> None:
         text = normalize_voice(transcript)
@@ -175,6 +177,7 @@ class VoiceSession:
                     self.drive,
                     teacher.observe if teacher else None,
                     addressed,
+                    self.t3,
                 )
                 self.status(message)
                 return
