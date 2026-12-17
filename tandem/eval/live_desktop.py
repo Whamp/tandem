@@ -8,6 +8,7 @@ from typing import Any
 
 from tandem.eval.desktop import DATA
 from tandem.eval.state import Observation, observed_properties, state_confirmed, state_prompt, valid_state_plan
+from tandem.eval.traces import recording
 
 # Frozen free-text baseline for the original study.
 # The planner knows the sensor's format, but gets no list of possible answers.
@@ -70,13 +71,20 @@ def run_desktop_step(
 ) -> dict[str, Any]:
     """Default to planning only. A live client supplies guarded dispatch and a fresh sensor read."""
     start = perf_counter()
-    before = observe()
-    if not observed_properties(before):
-        return dict(task=task, before=before, status="unreadable")
-    sent = perf_counter()
-    row: dict[str, Any] = dict(plan(state_prompt(task, before)), task=task, before=before)
-    row["plan_ms"] = round(1000 * (perf_counter() - sent), 1)
-    return execute_desktop_step(row, observe, dispatch, wait, start)
+    with recording("desktop", task=task) as trace:
+        before = observe()
+        trace["before"] = before
+        if not observed_properties(before):
+            row: dict[str, Any] = dict(task=task, before=before, status="unreadable")
+        else:
+            sent = perf_counter()
+            trace["prompt"] = state_prompt(task, before)
+            row = dict(plan(trace["prompt"]), task=task, before=before)
+            row["plan_ms"] = round(1000 * (perf_counter() - sent), 1)
+            trace["run"] = row
+            row = execute_desktop_step(row, observe, dispatch, wait, start)
+        trace["run"] = row
+        return row
 
 
 def execute_desktop_step(
@@ -96,8 +104,9 @@ def execute_desktop_step(
         return dict(row, status="deferred" if answer == [None, None] else "invalid")
     if dispatch is None or wait is None:
         return dict(row, status="dry-run")
-    if observe() != before:
-        return dict(row, status="stale")
+    current = observe()
+    if current != before:
+        return dict(row, status="stale", current=current)
     execute = perf_counter()
     if not dispatch(answer[0]):
         return dict(row, status="refused")

@@ -13,6 +13,7 @@ import httpx
 
 from tandem.eval.effects import GOALS, Effect, application_effects, panel_effects, status_effects
 from tandem.eval.hosted import request_digest
+from tandem.eval.traces import recording
 
 MODELS = (
     "typesafe/jev-1.16",
@@ -30,9 +31,15 @@ def collect(cases: list[Effect], model: str, path: Path) -> None:
     order = cases.copy()
     Random(42).shuffle(order)
     path.parent.mkdir(exist_ok=True, parents=True)
-    with httpx.Client(timeout=15) as client, path.open("x") as log:
+    with (
+        recording("verification", model=model, examples=[]) as batch,
+        httpx.Client(timeout=15) as client,
+        path.open("x") as log,
+    ):
         for case in order:
             body = case.request(model)
+            example = {"request": body, "case": case.key, "expected": case.expected}
+            batch["examples"].append(example)
             start = perf_counter()
             response = client.post("https://openrouter.ai/api/v1/decisions", json=body)
             response.raise_for_status()
@@ -42,6 +49,7 @@ def collect(cases: list[Effect], model: str, path: Path) -> None:
                 reply=response.json(),
                 ms=round((perf_counter() - start) * 1000, 2),
             )
+            example["result"] = row
             print(json.dumps(row), file=log, flush=True)
 
 

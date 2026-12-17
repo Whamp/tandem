@@ -12,6 +12,13 @@ import sys
 
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def isolate_tandem_traces(monkeypatch):
+    """Tests must never contribute examples to a real trace bucket."""
+    monkeypatch.setenv("TANDEM_TRACE_BUCKET", "")
+
+
 ISSUE = "issue #63"
 
 POSIX_UID = "the ChatGPT plan provider calls os.getuid, so it cannot run on Windows"

@@ -12,6 +12,7 @@ from tandem.eval.desktop import DATA, collect
 from tandem.eval.live_desktop import execute_desktop_step
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.state import FIELDS, TASKS, WORKFLOWS, valid_state_plan
+from tandem.eval.traces import recording
 
 
 def workflow_prompt(task: str, before: dict[str, str]) -> str:
@@ -55,31 +56,47 @@ def run_workflow(
     """Execute one saved plan. Check the whole measured state after each press."""
     task = plan["task"]
     before = WORKFLOWS[task]["start"]
-    steps = []
-    result = dict(plan, steps=steps)
+    with recording("workflow", prompt=workflow_prompt(task, before)) as trace:
+        trace["run"] = dict(plan, steps=[])
+        run = execute_sequence(trace["run"], before, observe, dispatch, wait)
+        trace.update(run=run, verified=workflow_verified(run))
+        return run
+
+
+def execute_sequence(
+    plan: dict[str, Any],
+    before: dict[str, str],
+    observe: Callable[[], dict[str, str]],
+    dispatch: Callable[[str], bool] | None,
+    wait: Callable[[], dict[str, str]] | None,
+) -> dict[str, Any]:
+    """Start from the most recent reading, including when resuming a workflow."""
+    task = plan["task"]
+    steps = plan["steps"]
     actions = parse_workflow(task, plan["answer"])
     if not actions:
-        return dict(result, status="deferred" if actions == [] else "invalid")
+        return dict(plan, status="deferred" if actions == [] else "invalid")
     # Check the full sequence for malformed predictions before the first press.
     projected = before
     for action in actions:
         if not valid_state_plan(task, projected, action):
-            return dict(result, status="invalid")
+            return dict(plan, status="invalid")
         projected = projected | action[1]
     if dispatch is None or wait is None:
-        return dict(result, status="dry-run")
+        return dict(plan, status="dry-run")
     for action in actions:
         row = dict(task=task, before=before, answer=json.dumps(action))
+        steps.append(row)
         step = execute_desktop_step(row, observe, dispatch, wait, perf_counter())
-        steps.append(step)
+        steps[-1] = step
         if step["status"] != "observed":
-            return dict(result, status=step["status"])
+            return dict(plan, status=step["status"])
         if not step["confirmed"]:
-            return dict(result, status="unconfirmed")
+            return dict(plan, status="unconfirmed")
         if step["after"] != before | action[1]:
-            return dict(result, status="unexpected change")
+            return dict(plan, status="unexpected change")
         before = step["after"]
-    return dict(result, status="completed")
+    return dict(plan, status="completed")
 
 
 def workflow_verified(run: dict[str, Any]) -> bool:

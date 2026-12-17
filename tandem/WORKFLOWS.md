@@ -1,5 +1,7 @@
 # Milestone 2 · Multi-step workflows on Omarchy
 
+See [recovery and trace collection](RECOVERY.md) for the follow-up and bucket settings.
+
 On December 17, 2026, DeepSeek V4.1 Flash through OpenCode Go and GPT-6.1
 Terra through Codex each completed four of five workflows on the first
 attempt. We requested low effort on every call. Two fixes to the evaluation

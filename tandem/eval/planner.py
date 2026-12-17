@@ -7,6 +7,7 @@ import httpx
 
 from freefall.providers import chatgpt
 from freefall.types import Message
+from tandem.eval.traces import recording
 
 DEEPSEEK = "deepseek-v4.1-flash"
 TERRA = "gpt-6.1-terra"
@@ -27,6 +28,13 @@ async def plan(
     prompt: str, *, effort: str, model: str = DEEPSEEK, terra: Terra | None = None, session: str | None = None
 ) -> str:
     """Request text via OpenCode Go (Agent Vault) or an explicitly selected Terra client."""
+    with recording("planner", model=model, effort=effort, prompt=prompt) as trace:
+        answer = await request_plan(prompt, effort, model, terra, session)
+        trace["answer"] = answer
+        return answer
+
+
+async def request_plan(prompt: str, effort: str, model: str, terra: Terra | None, session: str | None) -> str:
     if model not in EFFORTS or effort not in EFFORTS[model]:
         raise ValueError("Unsupported planner or effort")
     if model == TERRA:

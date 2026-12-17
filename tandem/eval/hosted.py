@@ -16,6 +16,7 @@ import httpx
 from freefall.decide.base import Question
 from freefall.decide.jev import systemone_answers
 from tandem.eval.cases import Case, load_cases
+from tandem.eval.traces import recording
 
 PLANNER = "google/gemini-3.1-flash-lite"
 MODELS = ("baseten/elephant-1", "baseten/bison-1", "baseten/joey-1", PLANNER)
@@ -89,11 +90,18 @@ def record(
     """Collect a reproducible stream with one connection and one cold request."""
     cases = cases.copy()
     Random(42).shuffle(cases)
-    with httpx.Client(base_url="https://openrouter.ai/api/v1/", timeout=15) as client, output.open("x") as log:
+    with (
+        recording("selection", model=model, examples=[]) as batch,
+        httpx.Client(base_url="https://openrouter.ai/api/v1/", timeout=15) as client,
+        output.open("x") as log,
+    ):
         for index, case in enumerate(cases[:limit]):
             start = perf_counter()
             path, body, options = build(case, model)
+            example = {"request": body, "options": options, "gold": case.gold, "calibration": case.calibration}
+            batch["examples"].append(example)
             row = {"case": case.key, "model": model, "digest": request_digest(body), "cold": index == 0}
+            example["result"] = row
             try:
                 response = client.post(path, json=body)
                 response.raise_for_status()
