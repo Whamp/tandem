@@ -275,7 +275,7 @@ fn wait_for_task<T: Transport>(
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
 ) -> Result<(), String> {
-    let mut last_frame = Duration::ZERO;
+    let mut next_frame = Duration::from_secs(1);
     loop {
         let remaining = budget.saturating_sub(elapsed());
         if remaining.is_zero() {
@@ -285,6 +285,7 @@ fn wait_for_task<T: Transport>(
         if c.stopped() {
             return Ok(());
         }
+        let completed = c.results.len();
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
@@ -301,9 +302,19 @@ fn wait_for_task<T: Transport>(
         if now >= budget {
             break;
         }
-        if now.saturating_sub(last_frame) >= Duration::from_secs(1) {
+        // A background press can change every control ID. Give the app a
+        // chance to redraw, then refresh without waiting a whole second.
+        if c.cfg.mode == Mode::Background
+            && c.cfg.platform.as_deref() == Some("linux")
+            && c.results[completed..]
+                .iter()
+                .any(|r| r.ok && r.observed.as_ref().is_some_and(|o| o.get("element").is_some()))
+        {
+            next_frame = next_frame.min(now + Duration::from_millis(200));
+        }
+        if now >= next_frame {
             c.capture_once()?;
-            last_frame = elapsed();
+            next_frame = elapsed() + Duration::from_secs(1);
         }
     }
     Err(TASK_TIMEOUT.into())
@@ -336,6 +347,59 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn linux_background_refreshes_after_a_successful_press() {
+        use crate::protocol::{encode, ev};
+        use crate::transport::mem_pair;
+        use serde_json::json;
+
+        for (mode, table, expected) in [
+            (Mode::Background, "t1", 2),
+            (Mode::Background, "stale", 1),
+            (Mode::DryRun, "t1", 1),
+        ] {
+            let (transport, mut brain) = mem_pair();
+            let (backends, h) = fakes::backends(Some(FAKE_TARGET));
+            h.tree.borrow_mut().push(crate::privacy::AxNode {
+                owner: Some(FAKE_TARGET),
+                role: "button".into(),
+                title: Some("Next".into()),
+                enabled: true,
+                rect: [100, 100, 80, 30],
+                ..Default::default()
+            });
+            let mut cfg = ClientConfig::new("freefall-linux/test");
+            cfg.mode = mode;
+            cfg.scope = CaptureScope::Private {
+                display: 1,
+                binding: FAKE_TARGET,
+                name: "Fixture".into(),
+            };
+            let mut c = Client::new(cfg, transport, backends);
+            let created = json!({"session": "s_1", "brain": "test"});
+            let commands = json!({"cmds": [{
+                "cmd_id": "c1", "line": "press #1", "frame_seq": 1,
+                "element": {"table": table, "n": 1}
+            }]});
+            let task = json!({"task_id": 1, "state": "active", "title": "test"});
+            for (kind, data) in [
+                (ev::SESSION_CREATED, created),
+                (ev::COMMANDS, commands),
+                (ev::TASK_UPDATED, task),
+            ] {
+                brain.send_text(encode(kind, Some("s_1"), 0.0, 1, &data)).unwrap();
+            }
+            c.start(Duration::from_secs(1)).unwrap();
+            c.capture_once().unwrap();
+            let budget = Duration::from_millis(500);
+            let mut clock = [0, 10, 20, 250].into_iter().map(Duration::from_millis);
+            let result = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            assert_eq!(result, Err(TASK_TIMEOUT.into()));
+            assert_eq!(c.results[0].ok, table == "t1");
+            assert_eq!(*h.grabs.borrow(), expected);
+        }
     }
 
     #[test]

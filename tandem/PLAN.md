@@ -72,16 +72,15 @@ rate, and 95% of picks under 300 ms.
 ## Milestone 2: can we verify each action before continuing?
 
 [Live checks and model comparisons](MILESTONE-2.md). Keep the picker out
-of the planner. The first experiments use scripted expectations.
+of the planner. [Persistent sessions](SESSIONS.md) now test planner-written expectations.
 
 - [x] Require the expected change in the intended window before the next press.
       Check wrong destinations, unchanged screens and ambiguous observations.
 - [x] Compare exact checks and hosted models on saved observations. Test whether
       they wait for completion when a task is still running.
-- [ ] Have the planner specify the expected result before acting on new tasks.
-      Compare with scripted checks. Measure false confirmations, missed successes,
-      time to confirmation, and time to recover on a persistent client.
-- [ ] Test a fresh observation and replanning when evidence is missing.
+- [x] Have the planner specify the expected result before acting. Measure time
+      to confirmation in a persistent session and test recovery for a missing button.
+- [ ] Test recovery on unseen apps when evidence is missing.
       Include manual corrections and changes of focus. Never repeat an action
       just because its result is unknown.
 

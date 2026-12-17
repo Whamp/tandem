@@ -11,7 +11,7 @@ leave the picker outside the planner. Keyboard execution is a separate problem.
 expected change, act through Freefall, then read the same window again. Prefer
 exact evidence such as a new page number. Use a model experimentally to
 interpret wording when the item and freshness are already known. If evidence
-is missing or ambiguous, stop the sequence. Recovery is still under study.
+is missing or ambiguous, stop the sequence. The [persistent session experiment](SESSIONS.md) tests rechecking a delayed result and replanning a missing button.
 
 ## Original picker proposal
 

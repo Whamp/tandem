@@ -1,5 +1,7 @@
 # Milestone 2 · How do we know an action worked?
 
+[Persistent sessions and planner-written expectations](SESSIONS.md) follow this first study.
+
 **Check the result before continuing.** In a live test on stable Omarchy,
 a press of Next succeeded but landed on page 2 when the test required page 4.
 Tandem stopped the script there. For visible facts such as a page number,
