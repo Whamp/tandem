@@ -53,12 +53,17 @@ FIELDS = {
 }
 
 
+WORKFLOWS = json.loads((DATA / "workflows.json").read_text())
+
+
 def desktop_tasks() -> dict[str, tuple[str, list[str], str]]:
-    return {
-        name: (app, suite["actions"], goal)
-        for app, suite in json.loads((DATA / "desktop.json").read_text()).items()
-        for name, goal, _, _ in suite["cases"]
-    }
+    apps = json.loads((DATA / "desktop.json").read_text())
+    tasks = {name: (app, suite["actions"], goal) for app, suite in apps.items() for name, goal, _, _ in suite["cases"]}
+    for name, workflow in WORKFLOWS.items():
+        app = workflow["app"]
+        actions = apps[app]["actions"] + workflow.get("extra_actions", [])
+        tasks[name] = app, actions, workflow["goal"]
+    return tasks
 
 
 TASKS = desktop_tasks()
@@ -103,6 +108,8 @@ def valid_state_plan(task: str, before: Observation, answer: Any) -> bool:
             return False
     if field == "url" and domain:
         return bool(re.fullmatch("chrome://[a-z0-9-]+/", value))
+    if field == "menu" and domain:
+        return value == "root" or value in actions and value not in ("Back", "Close")
     return domain is not None and value in actions
 
 

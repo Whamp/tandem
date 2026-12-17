@@ -1,0 +1,35 @@
+{
+  "year-forward": {
+    "app": "Google Calendar",
+    "goal": "Visit New Year's Day 2027 in day view and then return to the date I started on. Use the relative day controls.",
+    "start": {"day": "2026-12-31"},
+    "changes": [{"day": "2027-01-01"}, {"day": "2026-12-31"}]
+  },
+  "year-back": {
+    "app": "Google Calendar",
+    "goal": "Visit New Year's Day 2027 in day view and then return to the date I started on. Use the relative day controls.",
+    "start": {"day": "2027-01-02"},
+    "changes": [{"day": "2027-01-01"}, {"day": "2027-01-02"}]
+  },
+  "archive-return": {
+    "app": "Google Messages",
+    "goal": "Visit the archived conversations list through the main menu. Then dismiss the archive to return to my inbox. Do not open or change any conversation.",
+    "extra_actions": ["Archived", "Spam & blocked", "Done"],
+    "start": {"messages_view": "conversations"},
+    "changes": [{"messages_view": "navigation"}, {"messages_view": "archive"}, {"messages_view": "conversations"}]
+  },
+  "menu-tour": {
+    "app": "Omarchy menu",
+    "goal": "Show where I would choose a font, go back to the root, then show where I would end my session. Leave that submenu open. Do not change settings or end the session.",
+    "extra_actions": ["Back", "Close"],
+    "start": {"menu": "root"},
+    "changes": [{"menu": "Appearance"}, {"menu": "root"}, {"menu": "System"}]
+  },
+  "thread-restore": {
+    "app": "T3 Code",
+    "goal": "Hide the existing terminal to make room. Open search just in this conversation, dismiss the search, then bring back the same terminal. Never start a second shell.",
+    "extra_actions": ["Close search"],
+    "start": {"terminal": "visible", "search_scope": "closed", "shell": "original"},
+    "changes": [{"terminal": "hidden"}, {"search_scope": "thread"}, {"search_scope": "closed"}, {"terminal": "visible"}]
+  }
+}

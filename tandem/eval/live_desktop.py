@@ -76,6 +76,18 @@ def run_desktop_step(
     sent = perf_counter()
     row: dict[str, Any] = dict(plan(state_prompt(task, before)), task=task, before=before)
     row["plan_ms"] = round(1000 * (perf_counter() - sent), 1)
+    return execute_desktop_step(row, observe, dispatch, wait, start)
+
+
+def execute_desktop_step(
+    row: dict[str, Any],
+    observe: Callable[[], Observation],
+    dispatch: Callable[[str], bool] | None,
+    wait: Callable[[], Observation] | None,
+    start: float,
+) -> dict[str, Any]:
+    """Recheck the exact state the planner relied on before issuing any input."""
+    task, before = row["task"], row["before"]
     try:
         answer = json.loads(row["answer"])
     except (json.JSONDecodeError, TypeError):

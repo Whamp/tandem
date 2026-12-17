@@ -1,5 +1,7 @@
 # Milestone 2 · Live desktop actions on Omarchy
 
+See the [multi-step workflows](WORKFLOWS.md) for the follow-up on verified sequences.
+
 **Follow-up.** Both low-effort planners predicted all 14 recorded changes
 using [measurable app properties](#checking-app-properties). We executed eight
 of those plans per model again and confirmed all 16 changes on the desktop.
