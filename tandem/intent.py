@@ -14,6 +14,8 @@ DEFAULTS = {
     "schedule": "Google Calendar",
     "t3": "T3 Code",
     "g mail": "Gmail",
+    "google mail": "Gmail",
+    "google email": "Gmail",
     "messages": "Google Messages",
     "t three code": "T3 Code",
     "outlook": "Microsoft Outlook",
@@ -28,6 +30,8 @@ REQUEST = re.compile(
 
 def app_names(path: Path | None = None) -> dict[str, str]:
     names = {target.lower(): target for target in TARGETS}
+    for n, word in enumerate("one two three four five six seven eight nine ten".split(), 1):
+        names[f"workspace {word}"] = f"Workspace {n}"
     names.update(DEFAULTS)
     path = path or bucket_file().with_name("apps.json")
     if path.exists():
@@ -40,6 +44,7 @@ def app_names(path: Path | None = None) -> dict[str, str]:
 
 def normalize_voice(text: str) -> str:
     text = re.sub(r"[^a-z0-9']+", " ", text.lower()).strip()
+    text = text.replace("workspace number ", "workspace ")
     return text.removeprefix("hey tandem ").removeprefix("tandem ")
 
 

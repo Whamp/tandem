@@ -10,8 +10,8 @@ Try these commands.
 - “Open my calendar.”
 - “Show my messages.”
 - “Switch to the browser and then switch to T3 Code.”
-- “Go to workspace three.”
-- “Open Gmail.” You can also name Proton Mail or Outlook.
+- “Go to workspace number three.”
+- “Open Google Mail.” You can also name Proton Mail or Outlook.
 
 The shortcut runs the local path with live navigation explicitly enabled.
 Anyone or anything the microphone hears could trigger a matching command.
@@ -89,3 +89,27 @@ Chromium and T3 Code. Dry runs tried both subscription planners. Both
 declined a combined calendar and send request. They disagreed on “open the
 code editor from T3”. These are smoke tests. They do not measure accuracy
 on the speaker's voice, conversations or a noisy room.
+
+### Speech replay limits
+
+A separate local check ran four eSpeak NG US voice settings with and without
+added noise. Each pass used the same eight navigation requests, three
+non-actions and one stop phrase. The detector and Parakeet processed 96
+clips. The local matcher returned the expected destinations on 47 of 64
+navigation requests. The other 17 produced no destination. All 24
+non-actions stayed idle and 7 of 8 stop phrases were recognized. One noisy
+“stop listening” became “stop loosening”. Use the shortcut if the off
+notification does not appear.
+
+“Gmail” often became “email”, and “three” sometimes became “free”. We added
+support for “Google Mail” and “workspace number” followed by digits or
+number words. In a follow-up, “go to workspace number three” worked on
+all eight variants, and “open Google Mail” on five. The original misses
+still count. These variations reuse the same synthesizer and phrases.
+They do not estimate a real room's false activation rate.
+
+Local replay scripts, per-clip transcripts and outcomes are under
+`~/.local/state/tandem/voice/2026-12-17/` on desktop. The initial set is
+`eval.json`, and the later wording check is `alt2.json`. Each row has the
+voice, noise flag, text, expected destinations, transcripts and selected
+destinations. These files contain synthesized speech only.

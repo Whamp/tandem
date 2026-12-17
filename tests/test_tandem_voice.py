@@ -34,6 +34,10 @@ def linux_voice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         ("I said open my calendar", []),
         ("Open my calendar, no, open my messages", []),
         ("Open my email", []),
+        ("Open Google Mail.", ["Gmail"]),
+        ("Go to workspace number three.", ["Workspace 3"]),
+        ("Go to workspace number 10.", ["Workspace 10"]),
+        ("Go to workspace free.", []),
     ],
 )
 def test_complete_requests(words: str, expected: list[str], tmp_path: Path) -> None:
@@ -71,7 +75,8 @@ def test_continuous_audio_and_voice_stop(tmp_path: Path, monkeypatch: pytest.Mon
     assert all(r["outcome"] == "dry-run" and not r["steps"][0]["verified"] for r in rows)
 
 
-def test_voice_stop_interrupts_pending_plan() -> None:
+@pytest.mark.parametrize("stop", ["Stop listening.", "Stop, please."])
+def test_voice_stop_interrupts_pending_plan(stop: str) -> None:
     started = asyncio.Event()
 
     async def chunks() -> AsyncIterator[bytes]:
@@ -88,7 +93,7 @@ def test_voice_stop_interrupts_pending_plan() -> None:
         await asyncio.Event().wait()
 
     session = voice.VoiceSession(live=True, planner="terra", terra=None, notify=False)
-    words = iter(["Open my mystery app.", "Stop listening."])
+    words = iter(["Open my mystery app.", stop])
     with patch.object(voice, "interpret_request", planning), patch.object(voice, "navigate") as navigate:
         asyncio.run(session.listen(chunks(), lambda _: next(words), replay=False))
         navigate.assert_not_awaited()

@@ -15,6 +15,7 @@ from time import perf_counter
 from typing import Any
 
 from freefall.audio.sources import read_wav
+from freefall.audio.utterance import is_stop
 from freefall.audio.vad import EnergyVAD
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
@@ -112,7 +113,9 @@ class VoiceSession:
             if not actions:
                 record["outcome"] = "unresolved"
                 if "email" in text and "email" not in self.names:
-                    report("Which email app? Say “Open Gmail”, “Open Proton Mail” or “Open Outlook”.", self.notify)
+                    report(
+                        "Which email app? Say “Open Google Mail”, “Open Proton Mail” or “Open Outlook”.", self.notify
+                    )
                 else:
                     report("No matching destination. Try “Open my calendar”.", self.notify)
                 return
@@ -148,7 +151,7 @@ class VoiceSession:
                     text = normalize_voice(transcript)
                     if replay:
                         print(json.dumps(dict(transcript=transcript, stt_ms=stt_ms)))
-                    if text in STOP:
+                    if text in STOP or is_stop(text):
                         self.stop.trigger("voice stop")
                         return
                     if not REQUEST.fullmatch(text) and not (
