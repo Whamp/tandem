@@ -1,7 +1,8 @@
 # Tandem design
 
 The picker is a proposal. [Milestone 0](MILESTONE-0.md) tested stock Freefall
-on Omarchy on 2026-12-16. The [first study](MILESTONE-1.md) and [follow-up](SELECTION.md)
+on Omarchy on 2026-12-16. The [first study](MILESTONE-1.md), [follow-up](SELECTION.md)
+and [multi-step replays](REPLAYS.md)
 leave the picker outside the planner. Keyboard execution is a separate problem.
 
 ## The idea
