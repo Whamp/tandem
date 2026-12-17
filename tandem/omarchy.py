@@ -12,7 +12,6 @@ from typing import Any
 from freefall.commands import Command, parse_line
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
-from freefall.elements import parse_table
 from freefall.safety.killswitch import KillSwitch
 from freefall.server.dispatch import WireGate, WireSink
 from freefall.server.session import Session
@@ -81,23 +80,24 @@ def destination(label: str) -> Destination:
     return Destination(label)
 
 
-@dataclass(frozen=True)
-class Control:
-    address: str
-    pid: int
-    token: str
-    role: str
-    label: str
-
-    async def activate(self, stop: KillSwitch) -> None:
-        window = json.loads(await command("hyprctl", "-j", "activewindow"))
-        if window.get("address") != self.address or window.get("pid") != self.pid or stop.stopped:
-            raise RuntimeError("Focus changed before pressing the control")
-        result = await cua(
-            "run_steps", self.pid, self.address, steps=[dict(tool="click", args=dict(element_token=self.token))]
-        )
-        if result.get("ok") is not True:
-            raise RuntimeError("Could not press that control")
+async def ask_user(summary: str) -> bool:
+    proc = await asyncio.create_subprocess_exec(
+        "zenity",
+        "--question",
+        "--title=Tandem",
+        "--no-markup",
+        "--default-cancel",
+        "--timeout=60",
+        "--ok-label=Allow",
+        "--cancel-label=Cancel",
+        "--text=" + summary,
+    )
+    try:
+        return await proc.wait() == 0
+    finally:
+        if proc.returncode is None:
+            proc.terminate()
+            await proc.wait()
 
 
 async def cua(tool: str, pid: int, address: str, **kwargs: Any) -> dict[str, Any]:
@@ -110,12 +110,12 @@ class NavigationSession(Session):
 
 
 class NavigationClient:
-    """Send exactly one known destination or observed control through Freefall."""
+    """Send exactly one known destination through Freefall."""
 
-    def __init__(self, target: Destination | Control, stop: KillSwitch, live: bool):
+    def __init__(self, target: Destination, stop: KillSwitch, live: bool):
         self.target = target
         self.stop = stop
-        self.line = "press #1" if isinstance(target, Control) else f'open "{target.label}"'
+        self.line = f'open "{target.label}"'
         self.session = NavigationSession(Config(decider="local"), self)
         self.session.platform = "linux"
         self.session.modes.add("background")
@@ -125,24 +125,18 @@ class NavigationClient:
         message = json.loads(payload)
         data = message["data"]
         if message["type"] == "confirm.request":
-            self.session.resolve(data["confirm_id"], False)
+            self.session.resolve(data["confirm_id"], await ask_user(data["summary"]))
         if message["type"] == "computer.commands":
             (item,) = data["cmds"]
             if self.session.mode != "background" or self.stop.stopped or item["line"] != self.line:
                 raise RuntimeError("Navigation stopped")
-            if isinstance(self.target, Control) and item.get("element") != dict(table=self.session.id, n=1):
-                raise RuntimeError("Unexpected element")
             await self.target.activate(self.stop)
             self.session.resolve(item["cmd_id"], {"ok": True})
 
     async def dispatch(self) -> None:
         session = self.session
         frame = session.ring.push(Frame(b"", 1, 1, session.clock.now()))
-        table = None
-        if isinstance(self.target, Control):
-            button = dict(n=1, role=self.target.role, title=self.target.label, x=0, y=0, w=1, h=1)
-            table = parse_table(dict(table=session.id, frame_seq=frame.seq, frame=[1, 1], elements=[button]))
-        cmd = parse_line(self.line, elements=table)
+        cmd = parse_line(self.line)
         if not isinstance(cmd, Command):
             raise ValueError("Invalid navigation command")
         gate = WireGate(session, LocalDecider())

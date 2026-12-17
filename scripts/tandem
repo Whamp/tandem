@@ -16,7 +16,7 @@ toggle)
 on) shift ;;
 *)
     echo "tandem flag [note]"
-    echo "Usage: tandem {toggle|on|off|status} [--live] [--planner local|go|terra]"
+    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|terra]"
     exit 2
     ;;
 esac

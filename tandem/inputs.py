@@ -1,0 +1,148 @@
+"""Translate Freefall's approved commands to focused Linux input on Omarchy."""
+
+import asyncio
+import configparser
+import json
+from pathlib import Path
+
+from freefall.commands import Command
+from freefall.safety.killswitch import KillSwitch
+from tandem.intent import TARGETS
+from tandem.omarchy import Destination, command, cua, destination
+from tandem.screen import Snapshot, active_window
+
+
+async def check_window(view: Snapshot, stop: KillSwitch):
+    window = await active_window()
+    if stop.stopped or any(view.window[k] != window[k] for k in ("pid", "address", "at", "size")):
+        raise RuntimeError("Stopped or focus changed")
+
+
+def installed_apps() -> dict[str, Path]:
+    """Resolve names from the local launchers, never model-supplied executable paths."""
+    entries = {}
+    for root in (Path("/usr/share/applications"), Path.home() / ".local/share/applications"):
+        for path in root.glob("*.desktop"):
+            entry = configparser.ConfigParser(interpolation=None, strict=False)
+            try:
+                entry.read(path)
+                app = entry["Desktop Entry"]
+                if (
+                    app.get("Type") == "Application"
+                    and app.get("Name")
+                    and not app.getboolean("Hidden", False)
+                    and not app.getboolean("NoDisplay", False)
+                ):
+                    entries[app["Name"].casefold()] = path
+            except (configparser.Error, KeyError, ValueError):
+                continue
+    return entries
+
+
+async def open_target(name, names, windows, stop):
+    label = names.get(name.casefold(), name)
+    if label in TARGETS:
+        target = destination(label)
+    else:
+        matches = [
+            w
+            for w in windows
+            if name.casefold() in (w["title"].casefold(), w["class"].casefold(), "window " + w["address"])
+        ]
+        if not matches:
+            path = installed_apps().get(name.casefold())
+            if path and not stop.stopped:
+                await command("gio", "launch", str(path))
+                return
+        if len(matches) != 1:
+            raise ValueError("No unique app or window")
+        target = Destination(name, address=matches[0]["address"])
+    await target.activate(stop)
+
+
+def key_command(keys):
+    modifiers = {"control": "ctrl", "cmd": "logo", "super": "logo", "option": "alt", "shift": "shift"}
+    aliases = {
+        "return": "Return",
+        "+": "plus",
+        "-": "minus",
+        "=": "equal",
+        "escape": "Escape",
+        "space": "space",
+        "backspace": "BackSpace",
+        "pageup": "Page_Up",
+        "pagedown": "Page_Down",
+        "left": "Left",
+        "right": "Right",
+        "up": "Up",
+        "down": "Down",
+        "tab": "Tab",
+        "delete": "Delete",
+        "home": "Home",
+        "end": "End",
+    }
+    result = ["wtype"]
+    for mod in keys[:-1]:
+        result.extend(["-M", modifiers[mod]])
+    key = keys[-1]
+    result.extend(["-k", aliases.get(key, key.upper() if key.startswith("f") and key[1:].isdigit() else key)])
+    for mod in reversed(keys[:-1]):
+        result.extend(["-m", modifiers[mod]])
+    return result
+
+
+def wheel_ticks(pixels):
+    if pixels == 0:
+        return 0
+    return (1 if pixels > 0 else -1) * max(1, round(abs(pixels) / 100))
+
+
+async def drive_input(cmd: Command, view: Snapshot, stop: KillSwitch):
+    a = cmd.args
+    if cmd.verb == "type":
+        await command("wtype", "--", a["text"])
+    elif cmd.verb == "press":
+        await command(*key_command(a["keys"]))
+    elif cmd.verb in ("move", "click", "double", "scroll"):
+        x, y = view.position(a["x"], a["y"])
+        await command("hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
+        if cmd.verb == "move":
+            return
+        await asyncio.sleep(0.05)
+        pos = json.loads(await command("hyprctl", "-j", "cursorpos"))
+        if abs(pos["x"] - x) > 2 or abs(pos["y"] - y) > 2:
+            raise RuntimeError("Pointer moved")
+        await check_window(view, stop)
+        if cmd.verb == "scroll":
+            await command("ydotool", "mousemove", "-w", "--", str(wheel_ticks(a["dx"])), str(-wheel_ticks(a["dy"])))
+        else:
+            button = {"left": "0xC0", "right": "0xC1", "middle": "0xC2"}[a.get("button", "left")]
+            await command("ydotool", "click", "-r", str(a.get("count", 2)), button)
+    else:
+        raise ValueError(f"Unsupported Omarchy input: {cmd.verb}")
+
+
+async def execute_input(cmd: Command, view: Snapshot, stop: KillSwitch, mode: str, names, windows):
+    if mode == "dry-run" or stop.stopped:
+        raise RuntimeError("Input disabled")
+    await check_window(view, stop)
+    if cmd.verb == "open":
+        await open_target(cmd.args["text"], names, windows, stop)
+    elif cmd.verb in ("el_press", "el_type", "el_focus"):
+        n = cmd.args["el"]
+        if cmd.args["table"] != view.table.table or n not in view.tokens:
+            raise RuntimeError("stale_target")
+        args = {"element_token": view.tokens[n]}
+        tool = "click"
+        if cmd.verb == "el_type":
+            tool = "set_value"
+            args["value"] = cmd.args["text"]
+        elif cmd.verb == "el_focus" and cmd.args["element"]["role"] not in ("entry", "text", "combo box"):
+            raise ValueError("Cannot focus this control without activating it")
+        result = await cua("run_steps", view.window["pid"], view.window["address"], steps=[dict(tool=tool, args=args)])
+        if not result.get("ok"):
+            raise RuntimeError("Cua refused the control")
+    elif mode == "drive":
+        await drive_input(cmd, view, stop)
+    else:
+        raise ValueError("Keyboard and pointer require Drive consent")

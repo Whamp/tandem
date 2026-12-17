@@ -10,7 +10,7 @@ import pytest
 from brain_host import as_brain_host
 
 from freefall.safety.killswitch import KillSwitch
-from tandem import desktop, feedback, intent, omarchy, voice
+from tandem import feedback, intent, omarchy, voice
 
 
 @pytest.fixture(autouse=True)
@@ -165,95 +165,6 @@ def test_room_noise_does_not_hold_command_open() -> None:
         return [audio async for audio in voice.utterances(stream(), lambda frame: frame == speech, lambda _: None)]
 
     assert asyncio.run(collect()) == [room * 8 + speech * 4 + room * 5 + speech * 6 + room * voice.PAUSE_FRAMES]
-
-
-def test_freeform_speech_checks_full_request_after_switch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TANDEM_TRACE_BUCKET", str(tmp_path))
-    tab_search = omarchy.Control("0x1", 42, "s1:17", "button", "Tab search")
-    session = voice.VoiceSession(live=True, planner=voice.TERRA, terra=None)
-    screens = [
-        desktop.Screen("Calendar", {1: "Chromium"}, {1: "0x1"}),
-        desktop.Screen("Chromium", controls={17: tab_search}),
-        desktop.Screen("Chromium", labels=["Open Tabs"]),
-    ]
-
-    async def chunks() -> AsyncIterator[bytes]:
-        for _ in range(12):
-            yield b"\x00\x21" * (voice.CHUNK // 2)
-        for _ in range(30):
-            yield bytes(voice.CHUNK)
-
-    with (
-        patch.object(desktop, "observe", side_effect=screens),
-        patch.object(
-            desktop,
-            "request_plan",
-            side_effect=[
-                '{"focus":1,"last":true}',
-                '{"press":17,"expect":"Open Tabs","last":true}',
-            ],
-        ) as planner,
-        patch.object(omarchy.Destination, "current", side_effect=["0x2", "0x1", "0x1"]),
-        patch.object(omarchy.Destination, "activate") as focus,
-        patch.object(omarchy, "command", return_value='{"address":"0x1","pid":42}'),
-        patch.object(omarchy, "cua", return_value={"ok": True}) as cua,
-    ):
-        asyncio.run(session.listen(chunks(), lambda _: "I'd like to see my browser tabs.", voiced=any, replay=True))
-    focus.assert_awaited_once()
-    cua.assert_awaited_once_with("run_steps", 42, "0x1", steps=[{"tool": "click", "args": {"element_token": "s1:17"}}])
-    assert [c.args[1] for c in planner.await_args_list] == ["low", "low"]
-    assert "Tab search" in planner.await_args_list[1].args[0]
-    record = json.loads(next(tmp_path.rglob("voice-*.jsonl")).read_text())["data"]
-    assert record["outcome"] == "verified"
-    assert record["steps"][1]["after"] == "Open Tabs"
-    assert not feedback.latest().exists()
-
-
-@pytest.mark.parametrize("answer", ['{"open":"shell command"}', '{"press":42,"expect":"done"}', '{"shown":"absent"}'])
-def test_planner_cannot_invent_destinations_or_evidence(answer: str) -> None:
-    session = voice.VoiceSession(live=True, planner=voice.DEEPSEEK, terra=None)
-    with (
-        patch.object(desktop, "observe", return_value=desktop.Screen("Calendar")),
-        patch.object(desktop, "request_plan", return_value=answer) as plan,
-        patch.object(omarchy.NavigationClient, "dispatch") as dispatch,
-        patch.object(voice, "save_voice") as save,
-    ):
-        asyncio.run(session.handle("Go somewhere.", 50, replay=False))
-        assert plan.await_args and plan.await_args.args[1] == "low"
-        dispatch.assert_not_awaited()
-        assert save.call_args.args[1]["outcome"] == "failed"
-
-
-def test_press_requires_fresh_evidence_and_a_live_session() -> None:
-    control = omarchy.Control("0x1", 42, "s1:5", "button", "Tab search")
-    before = desktop.Screen("Chromium", controls={5: control}, labels=["Open Tabs"])
-    session = voice.VoiceSession(live=False, planner=voice.TERRA, terra=None)
-    with (
-        patch.object(desktop, "observe", return_value=before),
-        patch.object(desktop, "request_plan", return_value='{"press":5,"expect":"Open Tabs","last":true}'),
-        patch.object(omarchy.Control, "activate") as click,
-        patch.object(voice, "save_voice") as save,
-    ):
-        asyncio.run(session.handle("Show me my tabs", 50, False))
-        assert save.call_args.args[1]["outcome"] == "dry-run"
-        click.assert_not_awaited()
-        session.live = True
-        asyncio.run(session.handle("Show me my tabs", 50, False))
-        click.assert_awaited_once()
-        assert save.call_args.args[1]["outcome"] == "failed"
-
-
-@pytest.mark.parametrize("label", ["Tab search", "Send", "Delete"])
-def test_control_focus_or_confirmation_prevents_click(label: str) -> None:
-    control = omarchy.Control("0x1", 42, "s1:5", "button", label)
-    with (
-        patch.object(omarchy, "command", return_value='{"address":"0x2","pid":42}') as check_focus,
-        patch.object(omarchy, "cua") as click,
-        pytest.raises(RuntimeError),
-    ):
-        asyncio.run(omarchy.NavigationClient(control, KillSwitch(), True).dispatch())
-    assert check_focus.await_count == (1 if label == "Tab search" else 0)
-    click.assert_not_awaited()
 
 
 def test_failure_note_links_to_microphone_trace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

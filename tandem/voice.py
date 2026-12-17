@@ -20,12 +20,13 @@ from freefall.audio.sources import read_wav
 from freefall.audio.utterance import is_stop
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
+from tandem.decisions import DecisionService
 from tandem.desktop import assist
-from tandem.feedback import remember
-from tandem.eval.planner import DEEPSEEK, TERRA, Terra
+from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording
+from tandem.feedback import remember
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
-from tandem.omarchy import destination, navigate
+from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
 
 MODEL = "parakeet-unified-en-0.6b-Q8_0.gguf"
@@ -118,12 +119,16 @@ def save_voice(voice_id: str, data: dict[str, Any]) -> None:
 
 
 class VoiceSession:
-    def __init__(self, *, live: bool, planner: str, terra: Terra | None, status: Callable[[str], None] = print):
+    def __init__(
+        self, *, live: bool, planner: str, terra: chatgpt.ChatGPTProvider | None, status: Callable[[str], None] = print
+    ):
         self.live = live
         self.planner = planner
         self.terra = terra
         self.status = status
         self.names = app_names()
+        self.service = DecisionService(proxied=planner == DEEPSEEK)
+        self.drive = False
         self.previous = ""
         self.stop = KillSwitch()
 
@@ -152,7 +157,9 @@ class VoiceSession:
             if not actions and self.planner and not ambiguous_email:
                 self.status("Planning…")
                 record.update(planner=self.planner, effort="low")
-                message = await assist(record, self.names, self.terra, self.stop, self.status, self.previous)
+                message = await assist(
+                    record, self.names, self.terra, self.stop, self.status, self.previous, self.service, self.drive
+                )
                 self.status(message)
                 return
             record["plan"] = actions
@@ -247,9 +254,24 @@ async def run_voice(args: argparse.Namespace) -> None:
     ):
         terra = None
         if args.planner == "terra":
-            terra = Terra(TERRA, effort="low", codex_bin=chatgpt.find_codex(), workdir=work)
+            terra = chatgpt.ChatGPTProvider(TERRA, effort="low", codex_bin=chatgpt.find_codex(), workdir=work)
         planner = {"local": "", "terra": TERRA, "go": DEEPSEEK}[args.planner]
         session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status)
+
+        task = asyncio.current_task()
+        assert task
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+
+        if args.live and args.ask_drive and planner:
+            consent = Path(os.environ["XDG_RUNTIME_DIR"]) / "tandem/drive-consent"
+            session.drive = consent.exists() or await ask_user(
+                "Allow Tandem to control the keyboard and mouse while listening until logout? "
+                "While listening, speech text goes to Jev on OpenRouter. For requests, the focused window image and controls can go to Jev and the planner. "
+                "Super + Alt + V stops listening. Cancel keeps background controls only."
+            )
+            if session.drive:
+                consent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                consent.touch()
 
         def voiced(pcm: bytes) -> bool:
             return vad.stream_feed(samples(pcm)).probs[0] >= 0.5
@@ -257,19 +279,21 @@ async def run_voice(args: argparse.Namespace) -> None:
         def transcribe(pcm: bytes) -> str:
             return speech.run(samples(pcm)).text.strip()
 
-        task = asyncio.current_task()
-        assert task
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
-
         def ready() -> None:
             status("Listening" if args.live else "Listening · dry run")
 
+        warm = asyncio.create_task(terra.warm()) if terra else None
         try:
+            if planner:
+                await session.service.start()
             async with aclosing(audio_chunks(args.wav, ready)) as chunks:
                 await session.listen(chunks, transcribe, voiced=voiced, replay=bool(args.wav))
         finally:
             print("Listening off", flush=True)
-            if terra:
+            await session.service.close()
+            if warm:
+                warm.cancel()
+                await asyncio.gather(warm, return_exceptions=True)
                 await chatgpt.close_all()
 
 
@@ -282,6 +306,9 @@ def main() -> None:
         choices=["local", "terra", "go"],
         default="local",
         help="Optional low-effort fallback for unresolved commands",
+    )
+    parser.add_argument(
+        "--ask-drive", action="store_true", help="Ask to enable foreground keyboard and pointer control"
     )
     parser.add_argument("--notify", action="store_true", help="Show the listening indicator")
     args = parser.parse_args()

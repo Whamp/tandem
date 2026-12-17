@@ -1,4 +1,4 @@
-# Hands-free navigation on Omarchy
+# Freefall voice control on Omarchy
 
 Press **Super + Alt + V** once on desktop and wait for **Tandem | Listening** at the top of the screen.
 Speak without holding a key or saying a wake word. Pause between requests.
@@ -19,27 +19,43 @@ Try these commands.
 - “Go to workspace number three.”
 - “Open Google Mail.” You can also name Proton Mail or Outlook.
 
-The desktop shortcut enables live actions. Known app and workspace switches
-run locally. Other speech goes to Terra at low effort with the previous
-request, app names, open window titles and accessible labels from the active
-window. This includes background speech while listening. Audio stays local.
-Anyone within earshot can issue a command. There is no speaker identification.
+## What runs when listening
 
-The planner can answer in the indicator, ask for clarification, switch to
-an open window by title, launch a known app, or press a named control.
-[The desktop loop](desktop.py) reads the screen through Cua Driver after each
-step. After switching windows it asks the planner to finish the request.
-After pressing a control, it looks for the expected change in the title,
-labels or selection. A click alone does not count as success. Each request
-can take up to six planner turns. One follow-up can wait while a request runs.
-Stop interrupts pending work but cannot undo an action already sent.
+The desktop shortcut enables live actions. On the first activation, a
+dialog asks for keyboard and pointer control (Freefall Drive mode). Allow
+remembers the choice in `$XDG_RUNTIME_DIR/tandem/drive-consent` until logout.
+Cancel uses Background mode for this activation. This still allows app
+switches and accessible control actions. Stop listening and remove that
+file to revoke Drive access sooner. Freefall separately asks for confirmation
+when an individual command needs it. Cancel is the default.
 
-Screen reading depends on the app's accessibility support. If Cua Driver
-cannot identify the exact window, only window navigation and titles remain
-available. The planner has no shell, arbitrary keyboard input or pixel clicks.
-Freefall still checks each action. A request that needs confirmation stops.
-The planner is instructed to navigate and inspect. A misidentified button
-can still change app state.
+Named app and workspace switches still run locally through Freefall's gate
+and executor. For other speech, the [Omarchy client](desktop.py) uses
+Freefall's SessionBrain, instant commands, streaming planner, safety gate,
+executor, stop handling and result checks. It captures the focused window
+with grim and reads its visible controls through Cua Driver while a task is
+active. It refreshes after each action. It checks focus before posting input.
+Drive supports typing, key combinations, clicks, pointer moves and scrolling.
+Dragging and holding inputs across commands are not implemented.
+Background does not post keys or pixel clicks.
+
+[The decision model](decisions.py) is Jev 1.16 on OpenRouter. It checks
+whether speech is addressed to the assistant, whether a plan is stale and
+whether the screen shows completion. When the planner writes a `point`
+instruction it can also choose one control from the fresh Freefall table
+(up to 150 entries) or decline. No word overlap is required. A choice
+below 0.95 goes back to the planner. This threshold is provisional.
+The safety gate uses Freefall's separate offline risk checks.
+
+Audio stays local. Anyone within earshot can issue a command while the
+microphone is on. Unmatched speech goes to Jev, including ambient speech.
+Terra receives the focused window image, controls, window titles, app names,
+previous request and current request. DeepSeek gets the text only. Jev can
+receive focused window images and control labels in both modes. Screenshots
+can contain private information. They capture the visible desktop rectangle,
+including overlapping windows. Neither app isolation nor speaker identification
+is provided. One follow-up can wait. Stop interrupts pending work and cannot
+undo an action already sent.
 
 ## Mark a failure
 
@@ -90,7 +106,7 @@ Handy supplies its speech detector at
 `/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf`.
 The desktop command is a link to [scripts/tandem](../scripts/tandem).
 It starts a transient systemd user service. The Hyprland binding runs
-`tandem toggle --live --planner terra`. Without `--live` the command previews its plan.
+`tandem toggle --live --planner terra --ask-drive`. Without `--live` the command previews its plan.
 
 ```sh
 uv pip install --python .venv/bin/python -e '.[dev,tandem-voice]'
@@ -110,16 +126,20 @@ Handy once via transcribe.cpp. It never pastes via the clipboard.
 
 Use `scripts/tandem on --planner go` for DeepSeek on OpenCode Go via
 Agent Vault, or `scripts/tandem on --planner terra` for Terra on the Codex
-subscription. Both use low effort. The command line defaults to dry run
-and local matching only. Add `--live` explicitly to act.
+subscription. Both use low effort. Both need Agent Vault for Jev.
+The command line defaults to dry run and local matching only. Add
+`--live` explicitly to act and `--ask-drive` to offer keyboard and pointer
+access. Drive uses Zenity for approval, wtype for keys, hyprctl for pointer
+movement and ydotool for clicks and scrolling.
 
 [Trace collection](RECOVERY.md) includes attempted requests, source,
-transcript, planner prompts and replies, observations, outcome and timings. It excludes raw audio.
+transcript, planner context, command lines, decisions, outcome and timings.
+These can include typed text and app content. Raw audio and screenshots are excluded.
 Configure a remote destination via `TANDEM_TRACE_BUCKET`. Use `TANDEM_TRACE_BUCKET=''` with
 the foreground Python command for private tests. The systemd service reads
 the saved setting. Use `journalctl --user -u tandem-voice.service` for status.
 
-## Desktop feedback and detection fix
+## Earlier desktop feedback and detection fix
 
 The original detector could treat room noise as speech for the entire
 session. Handy’s Silero detector now locates speech boundaries. Parakeet

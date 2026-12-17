@@ -1,11 +1,18 @@
 # Tandem design
 
-The picker is a proposal. [Milestone 0](MILESTONE-0.md) tested stock Freefall
+The [voice shortcut](VOICE.md) now uses Freefall's SessionBrain and an
+Omarchy client. Jev can resolve a planner's `point` instruction to a
+numbered control and check the result. The historical experiments below
+predate this integration. Their performance does not describe the shortcut.
+
+## Earlier experiments
+
+The original `pick` grammar was a proposal. [Milestone 0](MILESTONE-0.md) tested stock Freefall
 on Omarchy on 2026-12-16. The [first study](MILESTONE-1.md), [follow-up](SELECTION.md),
 [multi-step replays](REPLAYS.md) and [application workflows](APPS.md)
 leave the picker outside the planner. Keyboard execution is a separate problem.
 
-## Current experiment
+## Verification experiment
 
 [Milestone 2](MILESTONE-2.md) tests the result of each action. Specify the
 expected change, act through Freefall, then read the same window again. Prefer

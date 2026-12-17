@@ -1498,7 +1498,8 @@ class Brain:
             if self.killswitch.stopped or self.interrupted.is_set():
                 return False
             f = self.ring.newest() or frame
-            sub = parse_line(line, width=f.width, height=f.height)
+            table = self.elements.for_frame(f.width, f.height) if self.elements else None
+            sub = parse_line(line, width=f.width, height=f.height, elements=table)
             if not isinstance(sub, Command) or sub.verb == "point":
                 return False
             sub_index += 1
