@@ -65,11 +65,11 @@ planning only. The action labels came from these sources.
 - Running Hyprland bindings and the installed Quickshell audio panel and
   notification history definitions.
 
-The two real Google observations informed the tasks. The models did not
-drive those apps. The choices make this a relatively easy check. Next, give
-the planner the actual pre-action screen without suggested outcomes and
-verify its prediction against a fresh observation. Account for stale screens,
-wrong panels, focus changes and actions that have no effect.
+These scores cover planning only. The [live follow-up](DESKTOP.md) ran
+the actions, checked fresh app state and asked both planners to predict the
+outcome without a list of answers. The Apps grid showed one T3 Code entry,
+which ran Nightly. The two names in the planning vocabulary overstated the
+choices available in the grid.
 
 ## Repeat
 

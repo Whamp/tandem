@@ -1,0 +1,4 @@
+{"answer": "[\"Appearance\",\"Font\"]", "task": "menu-style", "before": "root menu", "plan_ms": 0.2, "status": "observed", "after": "root menu", "confirmed": false, "dispatch_ms": 27.8, "check_ms": 518.6, "total_ms": 982.1, "fault": "unchanged"}
+{"answer": "[\"Appearance\",\"Font\"]", "task": "menu-style", "before": "root menu", "plan_ms": 0.2, "status": "observed", "after": "About, Lock and Logout visible", "confirmed": false, "dispatch_ms": 25.8, "check_ms": 523.6, "total_ms": 994.1, "fault": "wrong menu"}
+{"answer": "[\"Appearance\",\"Font\"]", "task": "menu-style", "before": "root menu", "plan_ms": 312.7, "status": "stale", "fault": "stale"}
+{"answer": "[\"Appearance\",\"Font\"]", "task": "menu-style", "before": "root menu", "plan_ms": 0.2, "status": "observed", "after": "Theme, Background and Font visible", "confirmed": true, "dispatch_ms": 25.1, "check_ms": 519.7, "total_ms": 978.0, "fault": "positive"}
