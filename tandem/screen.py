@@ -10,7 +10,7 @@ from PIL import Image, ImageChops
 
 from freefall.elements import MAX_ELEMENTS, ElementTable, parse_table
 from freefall.types import Frame
-from tandem.omarchy import command, cua
+from tandem.omarchy import command, command_bytes, cua
 
 
 async def active_window():
@@ -20,15 +20,22 @@ async def active_window():
     return window
 
 
-async def screenshot(window):
+async def screenshot(window, *, pointer=False):
     x, y = window["at"]
     w, h = window["size"]
     scale = min(1, 1280 / max(w, h))
-    proc = await asyncio.create_subprocess_exec(
-        "grim", "-s", str(scale), "-g", f"{x},{y} {w}x{h}", "-t", "jpeg", "-", stdout=asyncio.subprocess.PIPE
+    data = await command_bytes(
+        "grim",
+        *(["-c"] if pointer else []),
+        "-s",
+        str(scale),
+        "-g",
+        f"{x},{y} {w}x{h}",
+        "-t",
+        "jpeg",
+        "-",
     )
-    data, _ = await proc.communicate()
-    if proc.returncode or not data:
+    if not data:
         raise RuntimeError("Could not capture the focused window")
     with Image.open(io.BytesIO(data)) as image:
         return data, image.size
@@ -87,6 +94,9 @@ def controls(window, frame, elements):
         enabled = bool(actions and el.get("element_token") and el.get("enabled") is not False)
         n = len(rows) + 1
         row = dict(n=n, role=el["role"], title=name, x=x, y=y, w=width, h=height, enabled=enabled)
+        for key in ("dialog", "help", "ancestor", "id", "layer"):
+            if el.get(key):
+                row[key] = el[key]
         if el.get("selected"):
             row["value"] = "selected"
         rows.append(row)
@@ -120,6 +130,8 @@ async def capture(session, previous: Snapshot | None) -> Snapshot:
         label=window["class"],
         meta={"captured": now},
     )
+    if any(el.get("is_password") and el.get("focused") for el in elements):
+        frame.meta["password"] = True
     if previous and previous.window["address"] == window["address"]:
         prior = previous.frame
         if not frame.changed:

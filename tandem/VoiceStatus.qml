@@ -20,7 +20,7 @@ PanelWindow {
     readonly property string idle: Quickshell.env("TANDEM_IDLE")
     property string message: "Starting…"
     readonly property bool hearing: message === "Hearing speech"
-    readonly property color accent: hearing ? "#80c7ff" : "#76e8bd"
+    readonly property color accent: message.startsWith("Learning from you") ? "#ffac54" : hearing ? "#80c7ff" : "#76e8bd"
 
     FileView {
         id: status

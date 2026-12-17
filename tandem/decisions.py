@@ -68,8 +68,11 @@ def serve_decisions():
                 response = client.post("https://openrouter.ai/api/v1/decisions", json=json.loads(line))
                 response.raise_for_status()
                 print(json.dumps(response.json()), flush=True)
-            except (httpx.HTTPError, ValueError):
-                print("{}", flush=True)
+            except (httpx.HTTPError, ValueError) as exc:
+                error = type(exc).__name__
+                if isinstance(exc, httpx.HTTPStatusError):
+                    error += f" {exc.response.status_code}"
+                print(json.dumps({"error": error}), flush=True)
 
 
 class DesktopDecider:
@@ -85,8 +88,10 @@ class DesktopDecider:
         evidence = [text, *({"type": "image_url", "image_url": {"url": f.data_url()}} for f in images)]
         body = dict(model=MODEL, state=evidence, questions=systemone_questions(questions))
         reply = await self.service.request(body)
-        if not reply:
-            self.record.setdefault("decision_errors", []).append([q.name for q in questions])
+        if not reply or reply.get("error"):
+            self.record.setdefault("decision_errors", []).append(
+                dict(questions=[q.name for q in questions], error=reply.get("error") if reply else "empty")
+            )
             raise RuntimeError("Decision service unavailable")
         answers = systemone_answers(questions, reply, MODEL, start)
         self.record.setdefault("decisions", []).append(

@@ -19,12 +19,22 @@ from freefall.types import Frame
 from tandem.intent import TARGETS, WEB_APPS
 
 
-async def command(*args: str) -> str:
+async def command_bytes(*args: str) -> bytes:
     proc = await asyncio.create_subprocess_exec(*args, stdout=asyncio.subprocess.PIPE)
-    output, _ = await proc.communicate()
+    try:
+        async with asyncio.timeout(10):
+            output, _ = await proc.communicate()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
     if proc.returncode:
         raise RuntimeError(f"{args[0]} failed")
-    return output.decode().strip()
+    return output
+
+
+async def command(*args: str) -> str:
+    return (await command_bytes(*args)).decode().strip()
 
 
 @dataclass(frozen=True)

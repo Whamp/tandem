@@ -100,6 +100,7 @@ def test_real_freefall_confirmation_decides_whether_to_post(approved):
         brain = client.session.brain(model=FakeProvider())
         with (
             patch.object(desktop, "ask_user", return_value=approved) as ask,
+            patch.object(desktop, "active_window", return_value=WINDOW),
             patch.object(desktop, "execute_input") as post,
             patch.object(client, "refresh", return_value=client.view),
         ):
@@ -153,3 +154,92 @@ def test_ambient_speech_skips_capture():
         asyncio.run(desktop.assist(record, {}, None, KillSwitch(), print, "", service, True))
         capture.assert_not_awaited()
     assert record["outcome"] == "ignored"
+
+
+@pytest.mark.parametrize(
+    ("key", "keysym"),
+    [
+        ("backspace", "BackSpace"),
+        ("del", "Delete"),
+        ("win", "Super_L"),
+        ("alt", "Alt_L"),
+        ("ctrl+/", "slash"),
+        ("rightctrl+a", "a"),
+    ],
+)
+def test_linux_key_translation(key, keysym):
+    from freefall.act.keys import parse_combo
+
+    args = inputs.key_command(parse_combo(key))
+    assert args[args.index("-k") + 1] == keysym
+
+
+def test_cancelled_drag_releases_only_the_owned_button():
+    async def run():
+        client = await client_with([], drive=True)
+        assert client.view
+        moves = []
+
+        async def send(*args):
+            moves.append(args)
+            if args[-1] == "cursorpos":
+                return '{"x":120,"y":120}'
+            if args[-1] == "0x40":
+                client.stop.trigger("takeover")
+            return ""
+
+        cmd = desktop.Command("drag", dict(x1=10, y1=10, x2=100, y2=90), "drag 10 10 100 90", 0)
+        with patch.object(inputs, "command", send), patch.object(inputs, "active_window", return_value=WINDOW):
+            with pytest.raises(RuntimeError, match="Stopped"):
+                await inputs.drive_input(cmd, client.view, client.stop, client.held)
+            await client.held.release()
+        assert [m for m in moves if m[0] == "ydotool"] == [("ydotool", "click", "0x40"), ("ydotool", "click", "0x80")]
+
+    asyncio.run(run())
+
+
+def test_drive_open_reports_observed_class_to_freefall():
+    async def run():
+        client = await client_with([], drive=True)
+        assert client.view
+        target = inputs.Destination("Garden", address="0x12")
+        with (
+            patch.object(desktop, "execute_input", return_value=target),
+            patch.object(inputs.Destination, "current", return_value=WINDOW["address"]),
+            patch.object(desktop, "command", return_value="[]"),
+            patch.object(client, "refresh", return_value=client.view),
+            patch.object(client.session, "resolve") as resolve,
+        ):
+            await client.execute(dict(line='open "Window 0x12"', cmd_id="x", frame_seq=client.view.frame.seq))
+        assert resolve.call_args.args[1]["observed"] == {"opened_app": "Garden"}
+
+    asyncio.run(run())
+
+
+def test_held_keys_and_drag_use_the_guarded_drive_path():
+    async def run():
+        client = await client_with([], drive=True)
+        assert client.view
+        sent = []
+
+        async def command(*args):
+            sent.append(args)
+            return '{"x":120,"y":120}' if args[-1] == "cursorpos" else ""
+
+        brain = client.session.brain(model=FakeProvider())
+        with (
+            patch.object(inputs, "command", command),
+            patch.object(inputs, "active_window", return_value=WINDOW),
+            patch.object(client, "refresh", return_value=client.view),
+        ):
+            await brain.raw(["hold shift", "drag 10 10 100 90", "release shift"])
+        assert [c for c in sent if c[0] == "ydotool"] == [
+            ("ydotool", "key", "42:1"),
+            ("ydotool", "click", "0x40"),
+            ("ydotool", "click", "0x80"),
+            ("ydotool", "key", "42:0"),
+        ]
+        assert any("x = 300, y = 280" in c[-1] for c in sent)
+        assert not client.held.releases
+
+    asyncio.run(run())

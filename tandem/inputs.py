@@ -58,6 +58,7 @@ async def open_target(name, names, windows, stop):
             raise ValueError("No unique app or window")
         target = Destination(name, address=matches[0]["address"])
     await target.activate(stop)
+    return target
 
 
 def key_command(keys):
@@ -69,7 +70,29 @@ def key_command(keys):
         "=": "equal",
         "escape": "Escape",
         "space": "space",
-        "backspace": "BackSpace",
+        "delete": "BackSpace",
+        "cmd": "Super_L",
+        "option": "Alt_L",
+        "shift": "Shift_L",
+        "control": "Control_L",
+        "rightcmd": "Super_R",
+        "rightoption": "Alt_R",
+        "rightshift": "Shift_R",
+        "rightcontrol": "Control_R",
+        "[": "bracketleft",
+        "]": "bracketright",
+        "/": "slash",
+        ".": "period",
+        ",": "comma",
+        ";": "semicolon",
+        "'": "apostrophe",
+        "\\": "backslash",
+        "`": "grave",
+        "capslock": "Caps_Lock",
+        "help": "Help",
+        "volumeup": "XF86AudioRaiseVolume",
+        "volumedown": "XF86AudioLowerVolume",
+        "mute": "XF86AudioMute",
         "pageup": "Page_Up",
         "pagedown": "Page_Down",
         "left": "Left",
@@ -77,17 +100,17 @@ def key_command(keys):
         "up": "Up",
         "down": "Down",
         "tab": "Tab",
-        "delete": "Delete",
+        "forwarddelete": "Delete",
         "home": "Home",
         "end": "End",
     }
     result = ["wtype"]
     for mod in keys[:-1]:
-        result.extend(["-M", modifiers[mod]])
+        result.extend(["-M", modifiers[mod.removeprefix("right")]])
     key = keys[-1]
     result.extend(["-k", aliases.get(key, key.upper() if key.startswith("f") and key[1:].isdigit() else key)])
     for mod in reversed(keys[:-1]):
-        result.extend(["-m", modifiers[mod]])
+        result.extend(["-m", modifiers[mod.removeprefix("right")]])
     return result
 
 
@@ -97,15 +120,67 @@ def wheel_ticks(pixels):
     return (1 if pixels > 0 else -1) * max(1, round(abs(pixels) / 100))
 
 
-async def drive_input(cmd: Command, view: Snapshot, stop: KillSwitch):
+def hold_commands(key, button):
+    if key == "mouse":
+        index = {"left": 0, "right": 1, "middle": 2}[button]
+        return ("click", hex(0x40 + index)), ("click", hex(0x80 + index))
+    from evdev import ecodes
+
+    linux = {
+        "control": "LEFTCTRL",
+        "cmd": "LEFTMETA",
+        "super": "LEFTMETA",
+        "shift": "LEFTSHIFT",
+        "option": "LEFTALT",
+        "return": "ENTER",
+        "escape": "ESC",
+        "forwarddelete": "DELETE",
+        "delete": "BACKSPACE",
+        "rightcmd": "RIGHTMETA",
+        "rightoption": "RIGHTALT",
+        "rightcontrol": "RIGHTCTRL",
+    }
+    code = ecodes.ecodes.get("KEY_" + linux.get(key, key.upper()))
+    if code is None:
+        raise ValueError(f"Unknown Linux key {key}")
+    return ("key", f"{code}:1"), ("key", f"{code}:0")
+
+
+class HeldInputs:
+    """Only release inputs pressed by this Freefall request, including on cancellation."""
+
+    def __init__(self):
+        self.releases = {}
+
+    async def hold(self, key, button="left"):
+        if key in self.releases:
+            raise ValueError(f"Already holding {key}")
+        down, up = hold_commands(key, button)
+        self.releases[key] = up
+        await command("ydotool", *down)
+
+    async def release(self, key="all"):
+        for name in reversed(list(self.releases)):
+            if key in ("all", name):
+                await command("ydotool", *self.releases[name])
+                del self.releases[name]
+
+
+async def move_pointer(x, y):
+    await command("hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
+
+
+async def drive_input(cmd: Command, view: Snapshot, stop: KillSwitch, held: HeldInputs):
     a = cmd.args
     if cmd.verb == "type":
         await command("wtype", "--", a["text"])
     elif cmd.verb == "press":
         await command(*key_command(a["keys"]))
-    elif cmd.verb in ("move", "click", "double", "scroll"):
-        x, y = view.position(a["x"], a["y"])
-        await command("hyprctl", "dispatch", f"hl.dsp.cursor.move({{ x = {x}, y = {y} }})")
+    elif cmd.verb == "hold":
+        await held.hold(a["key"], a.get("button", "left"))
+    elif cmd.verb in ("move", "click", "double", "scroll", "drag"):
+        x, y = view.position(a["x1"], a["y1"]) if cmd.verb == "drag" else view.position(a["x"], a["y"])
+        await move_pointer(x, y)
         if cmd.verb == "move":
             return
         await asyncio.sleep(0.05)
@@ -113,7 +188,17 @@ async def drive_input(cmd: Command, view: Snapshot, stop: KillSwitch):
         if abs(pos["x"] - x) > 2 or abs(pos["y"] - y) > 2:
             raise RuntimeError("Pointer moved")
         await check_window(view, stop)
-        if cmd.verb == "scroll":
+        if cmd.verb == "drag":
+            end_x, end_y = view.position(a["x2"], a["y2"])
+            try:
+                await held.hold("mouse")
+                for step in range(1, 9):
+                    await asyncio.sleep(0.02)
+                    await check_window(view, stop)
+                    await move_pointer(round(x + (end_x - x) * step / 8), round(y + (end_y - y) * step / 8))
+            finally:
+                await held.release("mouse")
+        elif cmd.verb == "scroll":
             await command("ydotool", "mousemove", "-w", "--", str(wheel_ticks(a["dx"])), str(-wheel_ticks(a["dy"])))
         else:
             button = {"left": "0xC0", "right": "0xC1", "middle": "0xC2"}[a.get("button", "left")]
@@ -122,12 +207,15 @@ async def drive_input(cmd: Command, view: Snapshot, stop: KillSwitch):
         raise ValueError(f"Unsupported Omarchy input: {cmd.verb}")
 
 
-async def execute_input(cmd: Command, view: Snapshot, stop: KillSwitch, mode: str, names, windows):
+async def execute_input(cmd: Command, view: Snapshot, stop: KillSwitch, mode: str, names, windows, held: HeldInputs):
+    if cmd.verb == "release" and mode == "drive":
+        await held.release(cmd.args["key"])
+        return
     if mode == "dry-run" or stop.stopped:
         raise RuntimeError("Input disabled")
     await check_window(view, stop)
     if cmd.verb == "open":
-        await open_target(cmd.args["text"], names, windows, stop)
+        return await open_target(cmd.args["text"], names, windows, stop)
     elif cmd.verb in ("el_press", "el_type", "el_focus"):
         n = cmd.args["el"]
         if cmd.args["table"] != view.table.table or n not in view.tokens:
@@ -143,6 +231,6 @@ async def execute_input(cmd: Command, view: Snapshot, stop: KillSwitch, mode: st
         if not result.get("ok"):
             raise RuntimeError("Cua refused the control")
     elif mode == "drive":
-        await drive_input(cmd, view, stop)
+        await drive_input(cmd, view, stop, held)
     else:
         raise ValueError("Keyboard and pointer require Drive consent")

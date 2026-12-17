@@ -10,7 +10,7 @@ import tempfile
 from array import array
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
-from contextlib import aclosing, suppress
+from contextlib import aclosing, nullcontext, suppress
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -23,11 +23,12 @@ from freefall.safety.killswitch import KillSwitch
 from tandem.decisions import DecisionService
 from tandem.desktop import assist
 from tandem.eval.planner import DEEPSEEK, TERRA
-from tandem.eval.traces import recording
+from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
+from tandem.teaching import Teacher, sample
 
 MODEL = "parakeet-unified-en-0.6b-Q8_0.gguf"
 HANDY_VAD = Path("/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf")
@@ -131,11 +132,13 @@ class VoiceSession:
         self.drive = False
         self.previous = ""
         self.stop = KillSwitch()
+        self.teacher: Teacher | None = None
 
     async def handle(self, transcript: str, stt_ms: int, replay: bool) -> None:
         text = normalize_voice(transcript)
         start = perf_counter()
         voice_id = uuid4().hex
+        teacher = self.teacher
         steps: list[dict[str, Any]] = []
         record: dict[str, Any] = dict(
             transcript=transcript,
@@ -148,20 +151,34 @@ class VoiceSession:
             planner="local",
             outcome="pending",
         )
-        with suppress(OSError):
-            remember(voice_id, record)
+
+        def addressed():
+            if teacher:
+                teacher.begin_request(voice_id)
+            with suppress(OSError):
+                remember(voice_id, record)
+
         try:
             actions = navigation_plan(text, self.names)
             request = REQUEST.fullmatch(text)
             ambiguous_email = request and request[1] in {"email", "e mail", "my email", "my e mail"} and not actions
             if not actions and self.planner and not ambiguous_email:
-                self.status("Planning…")
                 record.update(planner=self.planner, effort="low")
                 message = await assist(
-                    record, self.names, self.terra, self.stop, self.status, self.previous, self.service, self.drive
+                    record,
+                    self.names,
+                    self.terra,
+                    self.stop,
+                    self.status,
+                    self.previous,
+                    self.service,
+                    self.drive,
+                    teacher.observe if teacher else None,
+                    addressed,
                 )
                 self.status(message)
                 return
+            addressed()
             record["plan"] = actions
             if not actions:
                 record["outcome"] = "unresolved"
@@ -170,6 +187,8 @@ class VoiceSession:
                 else:
                     self.status("No matching destination. Try “Open my calendar”.")
                 return
+            if teacher:
+                await sample(teacher.history)
             for label in actions:
                 if self.live:
                     self.status(f"Opening {label}…")
@@ -188,9 +207,11 @@ class VoiceSession:
         finally:
             record["total_after_detection_ms"] = stt_ms + round((perf_counter() - start) * 1000)
             # The session can take the next command while rclone uploads this one.
-            with suppress(OSError):
-                remember(voice_id, record)
             if record["outcome"] != "ignored":
+                with suppress(OSError):
+                    remember(voice_id, record)
+                if teacher and not teacher.task and not self.stop.stopped:
+                    teacher.tail = asyncio.create_task(teacher.after_request())
                 self.previous = transcript
                 asyncio.get_running_loop().run_in_executor(None, save_voice, voice_id, record)
 
@@ -208,16 +229,43 @@ class VoiceSession:
         async def process() -> None:
             while True:
                 words, duration = await requests.get()
+                self.stop = KillSwitch()
                 try:
                     await self.handle(words, duration, replay)
                 finally:
                     requests.task_done()
 
         worker = asyncio.create_task(process())
+
+        def interrupt():
+            nonlocal worker
+            self.stop.trigger("user demonstration")
+            worker.cancel()
+            if not requests.empty():
+                requests.get_nowait()
+                requests.task_done()
+            self.stop = KillSwitch()
+            worker = asyncio.create_task(process())
+
+        teacher = self.teacher
+        onset = 0
+
+        def hearing(message):
+            nonlocal onset
+            if teacher:
+                onset = teacher.generation
+                if teacher.task:
+                    return
+            self.status(message)
+
+        if teacher:
+            teacher.interrupt = interrupt
         try:
-            async for pcm in utterances(chunks, voiced, self.status):
+            async for pcm in utterances(chunks, voiced, hearing):
                 start = perf_counter()
                 transcript = await asyncio.to_thread(transcribe, pcm)
+                if teacher and teacher.generation != onset:
+                    continue
                 stt_ms = round((perf_counter() - start) * 1000)
                 text = normalize_voice(transcript)
                 if replay:
@@ -225,6 +273,15 @@ class VoiceSession:
                 if text in STOP or is_stop(text):
                     self.stop.trigger("voice stop")
                     return
+                if teacher and teacher.task:
+                    if text in {"finish demonstration", "discard demonstration"}:
+                        teacher.toggle(discard=text.startswith("discard"))
+                    elif text:
+                        teacher.events.append(dict(t=start, kind="narration", text=transcript))
+                    continue
+                if teacher and (text == "let me show you" or text.startswith("let me show you ")):
+                    teacher.toggle(transcript)
+                    continue
                 if not text or (not self.planner and not REQUEST.fullmatch(text)):
                     self.status("No command recognized")
                     continue
@@ -286,8 +343,11 @@ async def run_voice(args: argparse.Namespace) -> None:
         try:
             if planner:
                 await session.service.start()
-            async with aclosing(audio_chunks(args.wav, ready)) as chunks:
-                await session.listen(chunks, transcribe, voiced=voiced, replay=bool(args.wav))
+            if args.notify and not args.wav and trace_bucket():
+                session.teacher = Teacher(status)
+            with session.teacher.shortcuts() if session.teacher else nullcontext():
+                async with aclosing(audio_chunks(args.wav, ready)) as chunks:
+                    await session.listen(chunks, transcribe, voiced=voiced, replay=bool(args.wav))
         finally:
             print("Listening off", flush=True)
             await session.service.close()

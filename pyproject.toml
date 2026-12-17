@@ -77,7 +77,7 @@ dependencies = [
 [project.optional-dependencies]
 # Live microphone input. Not needed for --voice-file.
 voice = ["sounddevice==0.5.6"]
-tandem-voice = ["transcribe-cpp==0.6.0"]
+tandem-voice = ["transcribe-cpp==0.6.0", "evdev>=1.9; sys_platform == 'linux'"]
 # On-device speech-to-text (audio/local_speech.py), about 121 MB. Not in the
 # default dependencies: Freefall.dmg's brain ships with these pins (hashed in
 # scripts/brain-lock.txt) and install.sh adds them on Python 3.12 or 3.13.
@@ -97,7 +97,7 @@ local-stt = [
   "packaging==26.4; python_version >= '3.12' and python_version < '3.14'",
 ]
 # coverage: the CI gate's coverage floor (make ci-python); no dependencies of its own.
-dev = ["pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
+dev = ["evdev>=1.9; sys_platform == 'linux'", "pytest==9.2.0", "iniconfig==2.3.1", "packaging==26.4", "pluggy==1.7.0", "pygments==2.21.0",
        "coverage==7.18.0"]
 
 [project.scripts]

@@ -35,8 +35,8 @@ Freefall's SessionBrain, instant commands, streaming planner, safety gate,
 executor, stop handling and result checks. It captures the focused window
 with grim and reads its visible controls through Cua Driver while a task is
 active. It refreshes after each action. It checks focus before posting input.
-Drive supports typing, key combinations, clicks, pointer moves and scrolling.
-Dragging and holding inputs across commands are not implemented.
+Drive supports typing, shortcuts, clicks, pointer moves, scrolling, drags and held keys or buttons.
+Tandem releases held inputs when a request ends or you take over.
 Background does not post keys or pixel clicks.
 
 [The decision model](decisions.py) is Jev 1.16 on OpenRouter. It checks
@@ -57,21 +57,52 @@ including overlapping windows. Neither app isolation nor speaker identification
 is provided. One follow-up can wait. Stop interrupts pending work and cannot
 undo an action already sent.
 
-## Mark a failure
+## Show Tandem a correction
 
-Press **Super + Alt + X** to flag the last microphone request, even after
-turning listening off. The notification quotes the transcript. The terminal
-command `tandem flag "opened the wrong tab"` adds a note. The shortcut
-preserves Super + Alt + F for Full width.
+1. Press **Super + Alt + X**. This interrupts the request and drops its queued
+   follow-up. Wait for the orange **Learning from you** indicator.
+2. Do the task yourself. With the microphone on, you can explain the steps
+   aloud. During a demonstration speech becomes narration. It never goes to
+   the planner.
+3. Press **Super + Alt + X** again or say “Finish demonstration” to save.
+   Say “Discard demonstration” or run `tandem teach --discard` to throw it away.
+   An unfinished demonstration is discarded after two minutes or when
+   you stop the active listener.
 
-The last transcript and ID live in `$XDG_RUNTIME_DIR/tandem/last-request.json`
-until replaced or the login session ends. Replays never replace them.
-A separate `feedback-*.jsonl` record on the remote store links `data.voice_id` to
-the original voice trace ID. Speech classified as ambient has no voice trace.
-Flagging it saves its text in the feedback record. List today's flags with
+To teach a new workflow, say “Hey Tandem, let me show you how I sort my
+mail” or run `tandem teach "How I sort my mail"`. This creates a standalone
+example. The shortcut also works with the microphone off. It links the last
+microphone request from this login if available. It never turns on the mic.
+Use `tandem flag "opened the wrong tab"` for a failure note without recording.
+
+With trace collection on, the voice service keeps the planner's initial view
+and up to 32 recent views in memory. It samples for about five seconds after
+a request to catch early corrections. Starting another request or turning off
+voice clears that buffer. Only an explicitly saved correction includes it.
+Negative timestamps precede the handoff. Pointer and shortcut events start
+at the handoff. The recorder uses Linux input devices through evdev. It stores
+mouse button positions, scroll ticks, shortcuts and navigation keys. It drops
+ordinary typed characters. The screen sequence samples the focused window
+several times a second, including after input. Fast transitions can be missed.
+Accessibility labels arrive separately when Cua can read the window.
+
+Screenshots, controls and spoken explanations can contain sensitive material.
+Tandem skips password control labels and omits images of windows where it
+detects a focused password field. Detection depends on the application.
+Discard the demonstration if it contains anything you do not want saved.
+
+The configured remote stores the timestamped JPEGs, accessibility information, gestures
+and narration in a single `demonstration-*.jsonl` record. A correction also
+has a `feedback-*.jsonl` failure label. Its `data.voice_id` identifies the
+original request and `data.demonstration_id` identifies the correction.
+A failed upload leaves a local copy under `~/.local/state/tandem/pending`.
+Saving collects examples for future training. It does not update a model.
+
+List today's corrections and replay a downloaded demonstration with FFmpeg.
 
 ```sh
 rclone cat "my-remote:traces/$(date -u +%F)" --include 'feedback-*.jsonl' | jq '.data'
+.venv/bin/python -m tandem.replay demonstration.jsonl correction.mp4
 ```
 
 ## App names
@@ -134,7 +165,7 @@ movement and ydotool for clicks and scrolling.
 
 [Trace collection](RECOVERY.md) includes attempted requests, source,
 transcript, planner context, command lines, decisions, outcome and timings.
-These can include typed text and app content. Raw audio and screenshots are excluded.
+These can include typed text and app content. Voice traces exclude raw audio and screenshots. Saved demonstrations include screenshots.
 Configure a remote destination via `TANDEM_TRACE_BUCKET`. Use `TANDEM_TRACE_BUCKET=''` with
 the foreground Python command for private tests. The systemd service reads
 the saved setting. Use `journalctl --user -u tandem-voice.service` for status.
