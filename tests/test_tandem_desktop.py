@@ -243,3 +243,70 @@ def test_held_keys_and_drag_use_the_guarded_drive_path():
         assert not client.held.releases
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("confidence,verification", [(0.98, 0.98), (0.98, 0.4), (0.3, None)])
+def test_voice_single_press_checks_result_and_never_repeats(confidence, verification):
+    async def run():
+        client = await client_with([button("Highlighter")])
+        assert client.view
+        client.record["transcript"] = "Click the highlighter"
+        choice = client.view.table.lines()[0]
+        provider = FakeProvider(script='say "Which tool?"')
+        provider.name = "planner"
+        service = AsyncMock()
+        service.request.side_effect = [
+            {
+                "answers": {
+                    "addressed_to_agent": {"type": "noul", "noul": 1},
+                    "direct_press": {"type": "noul", "noul": 0.99},
+                }
+            },
+            {
+                "answers": {
+                    "pick": {
+                        "type": "choice",
+                        "choice": choice,
+                        "probabilities": {choice: confidence, "NONE": 1 - confidence},
+                    }
+                }
+            },
+            {"answers": {"step_done": {"type": "noul", "noul": verification}}},
+        ]
+        second = io.BytesIO()
+        Image.new("RGB", (300, 200), "yellow").save(second, "JPEG")
+        with (
+            patch.object(desktop, "command", return_value="[]"),
+            patch.object(screen, "active_window", return_value=WINDOW),
+            patch.object(screen, "screenshot", side_effect=[image(), (second.getvalue(), (300, 200))]),
+            patch.object(screen, "accessible", return_value=[button("Highlighter")]),
+            patch.object(desktop, "execute_input") as post,
+        ):
+            answer = await desktop.assist(client.record, {}, provider, client.stop, print, "", service, False)
+        if verification is None:
+            post.assert_not_awaited()
+            assert answer == "Which tool?"
+        else:
+            post.assert_awaited_once()
+            assert not provider.calls
+            assert client.record["verified_p"] == verification
+            assert client.record["outcome"] == ("verified" if verification > 0.95 else "unverified")
+            assert service.request.await_args.args[0]["state"][1]["type"] == "image_url"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_only_share_a_pending_control_read_in_the_same_window(changed):
+    async def run():
+        new = dict(WINDOW, address="0x2") if changed else WINDOW
+        read = asyncio.get_running_loop().create_future()
+        asyncio.get_running_loop().call_soon(read.set_result, (WINDOW, [button("First")]))
+        with patch.object(screen, "accessible", return_value=[button("Fresh")]) as current:
+            controls = await screen.current_controls(new, read)
+            assert controls[0]["label"] == ("Fresh" if changed else "First")
+            assert current.await_count == int(changed)
+            # Once the read has completed, it cannot supply a subsequent frame.
+            assert (await screen.current_controls(WINDOW, read))[0]["label"] == "Fresh"
+
+    asyncio.run(run())

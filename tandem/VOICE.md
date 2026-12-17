@@ -41,11 +41,24 @@ Background does not post keys or pixel clicks.
 
 [The decision model](decisions.py) is Jev 1.16 on OpenRouter. It checks
 whether speech is addressed to the assistant, whether a plan is stale and
-whether the screen shows completion. When the planner writes a `point`
-instruction it can also choose one control from the fresh Freefall table
+whether the screen shows completion. In live mode the speech check also
+asks if one control press or a T3 lookup can answer the entire request.
+Jev can choose a control for a direct request like “Click the highlighter”
+or a planner's `point` instruction from the fresh Freefall table
 (up to 150 entries) or decline. No word overlap is required. A choice
-below 0.95 goes back to the planner. This threshold is provisional.
-The safety gate uses Freefall's separate offline risk checks.
+below 0.95 goes back to the planner. A direct press also needs at least
+0.95 confidence that the user requested one press. Freefall applies its
+normal gate and confirmations. After a direct press, Tandem checks the
+new screen and accessible values. Unchanged pixels or a completion score
+below 0.95 leave the outcome unverified. It never retries that press.
+These thresholds are provisional.
+
+When listening live, Tandem starts a local accessibility lookup during
+transcription if idle and outside a T3 follow-up. It can share that read
+only while it is still in progress and the window matches. A queued
+follow-up waits for new state. Background talk does not trigger screenshot
+capture through this path. Parakeet uses one CPU decoder thread with a
+GPU encoder and up to four threads on CPU-only machines.
 
 Audio stays local. Anyone within earshot can issue a command while the
 microphone is on. Unmatched speech goes to Jev, including ambient speech.
@@ -78,9 +91,29 @@ and message for confirmation. It can start real agent work. After submission,
 Tandem reads the thread again to check for the message. An unverified result
 means delivery is uncertain. Check T3 before trying again. In dry run, no T3
 tool is called. T3 results can contain private text and are included in planner
-context and configured traces. The voice loop still uses the desktop for its
-initial view. It pauses screen updates while answering from T3 and rechecks
-the window before going back to desktop input.
+context and configured traces.
+
+[The T3 route](t3_route.py) offers Jev the configured project names and
+available reads with each live speech check. A confident choice (at least
+0.90 for the operation and any required project) can check a project's
+latest thread, count running threads, or read the last thread again.
+Uncertain and other requests use the full planner. Native reads still use
+Freefall's gate, executor and stop control. The T3 receipt supplies the
+result without waiting for the desktop to change.
+
+For an overview, the indicator shows the returned thread title, status and
+model while the planner summarizes the recent messages in one text call.
+A follow-up may first show “Last check” from the previous read. A fresh
+read replaces it. Counts and metadata require no planner call. The direct
+route uses no screenshot. When the full planner uses T3, it pauses screen
+updates while answering and rechecks the window before posting desktop input.
+
+Voice traces report transcription (`stt_ms`), time queued behind another
+request (`queue_ms`) and total time since detection (`total_after_detection_ms`).
+On direct T3 reads, `last_check_ms` times a cached preview when present.
+`first_result_ms` counts only fresh data. Each T3 step reports `lookup_ms`.
+Add the 416 ms end-of-speech pause to estimate latency from the last
+voiced frame. These clocks end at the indicator update, before panel rendering.
 
 The [T3 adapter](t3.py) supports two [documented T3 interfaces](https://t3.codes/docs/outside-agents).
 

@@ -115,10 +115,30 @@ def controls(window, frame, elements):
     return table, tokens
 
 
-async def capture(session, previous: Snapshot | None) -> Snapshot:
+async def preload_controls():
+    """Start a local accessibility read alongside transcription, without taking a screenshot."""
+    try:
+        window = await active_window()
+        return window, await accessible(window)
+    except (RuntimeError, OSError, ValueError, KeyError):
+        return None
+
+
+async def current_controls(window, pending):
+    # Only share an in-flight read, never a table that finished before this observation.
+    if pending and not pending.done():
+        result = await pending
+        if result:
+            original, elements = result
+            if all(original.get(k) == window.get(k) for k in ("address", "pid", "at", "size", "title")):
+                return elements
+    return await accessible(window)
+
+
+async def capture(session, previous: Snapshot | None, pending=None) -> Snapshot:
     window = await active_window()
     now = session.clock.now()
-    (data, (width, height)), elements = await asyncio.gather(screenshot(window), accessible(window))
+    (data, (width, height)), elements = await asyncio.gather(screenshot(window), current_controls(window, pending))
     current = await active_window()
     if current["address"] != window["address"] and previous is None:
         # The first accessibility query can outlast a focus switch. Start on a

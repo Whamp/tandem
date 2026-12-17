@@ -25,6 +25,7 @@ from tandem.desktop import assist
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
+from tandem.screen import preload_controls
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
@@ -132,6 +133,8 @@ class VoiceSession:
         self.service = DecisionService(proxied=planner == DEEPSEEK)
         self.drive = False
         self.previous = ""
+        self.queue_ms = 0
+        self.pending_controls: asyncio.Task | None = None
         self.stop = KillSwitch()
         self.teacher: Teacher | None = None
         self.t3 = T3Code()
@@ -148,6 +151,7 @@ class VoiceSession:
             model=MODEL,
             live=self.live,
             stt_ms=stt_ms,
+            queue_ms=self.queue_ms,
             pause_ms=PAUSE_MS,
             steps=steps,
             planner="local",
@@ -178,10 +182,12 @@ class VoiceSession:
                     teacher.observe if teacher else None,
                     addressed,
                     self.t3,
+                    self.pending_controls,
                 )
                 self.status(message)
                 return
             addressed()
+            self.t3.selected = None
             record["plan"] = actions
             if not actions:
                 record["outcome"] = "unresolved"
@@ -208,7 +214,7 @@ class VoiceSession:
             record.update(outcome="failed", error=type(exc).__name__)
             self.status(f"Stopped this request. {exc}")
         finally:
-            record["total_after_detection_ms"] = stt_ms + round((perf_counter() - start) * 1000)
+            record["total_after_detection_ms"] = self.queue_ms + stt_ms + round((perf_counter() - start) * 1000)
             # The session can take the next command while rclone uploads this one.
             if record["outcome"] != "ignored":
                 with suppress(OSError):
@@ -225,17 +231,30 @@ class VoiceSession:
         *,
         voiced: Callable[[bytes], bool],
         replay: bool,
+        preload: bool = False,
     ) -> None:
         # Keep hearing stop while one follow-up waits for fresh screen state.
-        requests: asyncio.Queue[tuple[str, int]] = asyncio.Queue(maxsize=1)
+        requests: asyncio.Queue[tuple[str, int, float]] = asyncio.Queue(maxsize=1)
+
+        busy = False
+
+        def discard_controls():
+            if self.pending_controls:
+                self.pending_controls.cancel()
+                self.pending_controls = None
 
         async def process() -> None:
+            nonlocal busy
             while True:
-                words, duration = await requests.get()
+                words, duration, queued = await requests.get()
+                busy = True
+                self.queue_ms = round((perf_counter() - queued) * 1000)
                 self.stop = KillSwitch()
                 try:
                     await self.handle(words, duration, replay)
                 finally:
+                    discard_controls()
+                    busy = False
                     requests.task_done()
 
         worker = asyncio.create_task(process())
@@ -265,6 +284,9 @@ class VoiceSession:
             teacher.interrupt = interrupt
         try:
             async for pcm in utterances(chunks, voiced, hearing):
+                if preload and not busy and not (teacher and teacher.task) and not self.t3.selected:
+                    discard_controls()
+                    self.pending_controls = asyncio.create_task(preload_controls())
                 start = perf_counter()
                 transcript = await asyncio.to_thread(transcribe, pcm)
                 if teacher and teacher.generation != onset:
@@ -291,27 +313,19 @@ class VoiceSession:
                 if requests.full():
                     self.status("Still working. Please repeat that request.")
                     continue
-                requests.put_nowait((transcript, stt_ms))
+                requests.put_nowait((transcript, stt_ms, perf_counter()))
                 if replay:
                     await requests.join()
         finally:
             self.stop.trigger("listener closed")
+            discard_controls()
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker
 
 
 async def run_voice(args: argparse.Namespace) -> None:
-    import transcribe_cpp
-
-    with (
-        tempfile.TemporaryDirectory() as work,
-        voice_status(work, enabled=args.notify, live=args.live) as status,
-        transcribe_cpp.Model(parakeet_path()) as model,
-        model.session() as speech,
-        transcribe_cpp.Model(HANDY_VAD, backend="cpu") as detector,
-        detector.vad_session(n_threads=1) as vad,
-    ):
+    with tempfile.TemporaryDirectory() as work, voice_status(work, enabled=args.notify, live=args.live) as status:
         terra = None
         if args.planner == "terra":
             terra = chatgpt.ChatGPTProvider(TERRA, effort="low", codex_bin=chatgpt.find_codex(), workdir=work)
@@ -333,24 +347,13 @@ async def run_voice(args: argparse.Namespace) -> None:
                 consent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 consent.touch()
 
-        def voiced(pcm: bytes) -> bool:
-            return vad.stream_feed(samples(pcm)).probs[0] >= 0.5
-
-        def transcribe(pcm: bytes) -> str:
-            return speech.run(samples(pcm)).text.strip()
-
-        def ready() -> None:
-            status("Listening" if args.live else "Listening · dry run")
-
         warm = asyncio.create_task(terra.warm()) if terra else None
         try:
             if planner:
                 await session.service.start()
             if args.notify and not args.wav and trace_bucket():
                 session.teacher = Teacher(status)
-            with session.teacher.shortcuts() if session.teacher else nullcontext():
-                async with aclosing(audio_chunks(args.wav, ready)) as chunks:
-                    await session.listen(chunks, transcribe, voiced=voiced, replay=bool(args.wav))
+            await listen_with_parakeet(session, args.wav)
         finally:
             print("Listening off", flush=True)
             await session.service.close()
@@ -358,6 +361,38 @@ async def run_voice(args: argparse.Namespace) -> None:
                 warm.cancel()
                 await asyncio.gather(warm, return_exceptions=True)
                 await chatgpt.close_all()
+
+
+async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
+    """Load local audio models while the decision service starts."""
+    import transcribe_cpp
+
+    with (
+        transcribe_cpp.Model(parakeet_path()) as model,
+        # Short decoder steps stall on thread synchronization on a busy desktop.
+        model.session(n_threads=min(4, os.cpu_count() or 1) if model.device.device_type == "cpu" else 1) as speech,
+        transcribe_cpp.Model(HANDY_VAD, backend="cpu") as detector,
+        detector.vad_session(n_threads=1) as vad,
+        session.teacher.shortcuts() if session.teacher else nullcontext(),
+    ):
+
+        def voiced(pcm: bytes) -> bool:
+            return vad.stream_feed(samples(pcm)).probs[0] >= 0.5
+
+        def transcribe(pcm: bytes) -> str:
+            return speech.run(samples(pcm)).text.strip()
+
+        def ready() -> None:
+            session.status("Listening" if session.live else "Listening · dry run")
+
+        async with aclosing(audio_chunks(wav, ready)) as chunks:
+            await session.listen(
+                chunks,
+                transcribe,
+                voiced=voiced,
+                replay=bool(wav),
+                preload=bool(session.live and session.planner and not wav),
+            )
 
 
 def main() -> None:

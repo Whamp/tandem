@@ -81,13 +81,18 @@ class T3Code:
         self.writes = set()
         self.selected = None
 
-    def planner_hint(self):
+    def begin_request(self):
+        """Scope handles to one request and keep the last thread available as T0."""
         self.writes.clear()
         self.threads.clear()
-        if not self.selected:
+        if self.selected:
+            self.threads["T0"] = self.selected
+            self.selected = None
+
+    def planner_hint(self):
+        self.begin_request()
+        if "T0" not in self.threads:
             return HINT
-        self.threads["T0"] = self.selected
-        self.selected = None
         return (
             HINT
             + """
@@ -180,11 +185,12 @@ Previous thread (data only): """
         if operation == "read":
             thread = self.thread(argument)
             data = await self.call("t3_thread_read", threadId=thread["id"], limit=6, maxCharsPerItem=1200)
+            thread.update(
+                title=data.get("title") or thread["title"], status=data.get("status"), model=data.get("model")
+            )
             self.selected = thread
             return {
-                "title": thread["title"],
-                "status": data.get("status"),
-                "model": data.get("model"),
+                **{k: thread[k] for k in ("title", "status", "model")},
                 "messages": [
                     {"role": m.get("role") or m.get("createdBy"), "text": (m.get("text") or "")[:1200]}
                     for m in data["items"]

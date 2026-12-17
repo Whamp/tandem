@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -10,7 +11,8 @@ from brain_host import as_brain_host
 from freefall.commands import Command, parse_line
 from freefall.providers.fake import FakeProvider
 from freefall.safety.killswitch import KillSwitch
-from tandem import desktop, screen, t3
+from freefall.safety.gate import Verdict, SafetyGate
+from tandem import desktop, screen, t3, t3_route
 
 
 WINDOW = {"address": "0x1", "pid": 5, "class": "unrelated", "at": [0, 0], "size": [400, 300]}
@@ -227,5 +229,136 @@ def test_t3_receipt_survives_an_interrupted_answer_and_ui_rechecks_focus():
             await c.execute(dict(line="click 5 5", cmd_id="demo", frame_seq=frame))
             resolve.assert_called_once_with("demo", {"ok": False, "error": "stale_target"})
         assert not c.native_result
+
+    asyncio.run(run())
+
+
+def test_native_receipt_does_not_wait_for_pixels():
+    async def run():
+        c = client()
+        provider = FakeProvider(script=['native "t3 list Garden"', 'say "Plan A"'])
+        provider.name = "test-planner"
+        with (
+            patch.object(c.t3, "call", return_value={"threads": [THREAD]}),
+            patch.object(c.session.ring, "wait_change_after", return_value=None) as wait,
+        ):
+            assert await c.run(provider, AsyncMock(), "") == "Plan A"
+            wait.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def route_replies(*operations, confidence=0.99):
+    pending = iter(operations)
+
+    def reply(body):
+        answers = {"addressed_to_agent": {"type": "noul", "noul": 0.99}}
+        for name, spec in body["questions"].items():
+            if name == "direct_press":
+                answers[name] = {"type": "noul", "noul": 0.0}
+            if spec["type"] == "choice":
+                value = next(pending) if name == "read" else "Garden"
+                probs = dict.fromkeys(spec["criteria"], 0.0)
+                probs[value] = confidence
+                probs[t3_route.OTHER] = 1 - confidence
+                answers[name] = dict(type="choice", choice=value, probabilities=probs)
+        return {"answers": answers}
+
+    return reply
+
+
+def test_jev_chains_reads_then_checks_followup_again_without_desktop():
+    async def run():
+        c = client()
+        messages = []
+        provider = FakeProvider(script="The work is in progress.")
+        service = AsyncMock()
+        service.request.side_effect = route_replies(t3_route.LATEST, t3_route.SELECTED)
+        followup: dict[str, Any] = dict(transcript="What model is it?", steps=[], live=True)
+        with (
+            patch.object(desktop, "capture", side_effect=AssertionError("unrelated desktop")),
+            patch.object(
+                c.t3,
+                "call",
+                side_effect=[
+                    {"threads": [THREAD, dict(THREAD, threadId="older", title="Elsewhere")]},
+                    {**THREAD, "items": [{"role": "agent", "text": "We started"}]},
+                    {**THREAD, "title": "Renamed", "status": "idle", "model": "other", "items": []},
+                ],
+            ) as call,
+        ):
+            for record in (c.record, followup):
+                await desktop.assist(record, {}, provider, c.stop, messages.append, "", service, False, t3_session=c.t3)
+                assert record["outcome"] == "answered"
+                assert record["first_result_ms"] >= 0
+            assert "running" in messages[1]
+            assert c.record["summary"] == "The work is in progress."
+            assert provider.calls[0]["images"] == 0 and len(provider.calls) == 1
+            assert "We started" in provider.calls[0]["messages"][-1].content
+            assert messages[-1] == "Last check · Plan A · running · terra"
+            assert followup["last_check_ms"] <= followup["first_result_ms"]
+            assert followup["summary"] == "Renamed · idle · other"
+            assert [r.kwargs.get("threadId") for r in call.await_args_list] == [None, "stable", "stable"]
+            assert service.request.await_count == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("live,confidence", [(False, 1), (True, 0.6)])
+def test_dry_or_uncertain_route_keeps_full_planner(live, confidence):
+    async def run():
+        c = client(live)
+        service = AsyncMock()
+        service.request.side_effect = route_replies(t3_route.LATEST, confidence=confidence)
+        provider = FakeProvider(script='say "Which project?"')
+        with patch.object(c.t3, "call") as call:
+            await desktop.assist(c.record, {}, provider, c.stop, print, "", service, False, t3_session=c.t3)
+            call.assert_not_awaited()
+            assert provider.calls[0]["images"] == 1
+
+    asyncio.run(run())
+
+
+def test_stop_during_listing_prevents_followup_read():
+    async def run():
+        c = client()
+        service = AsyncMock()
+        service.request.side_effect = route_replies(t3_route.LATEST)
+
+        def stop(*args, **kwargs):
+            c.stop.trigger("stop")
+            return {"threads": [THREAD]}
+
+        with patch.object(c.t3, "call", side_effect=stop) as call, pytest.raises(RuntimeError, match="Stopped"):
+            await desktop.assist(c.record, {}, FakeProvider(), c.stop, print, "", service, False, t3_session=c.t3)
+        call.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("allow", [True, False])
+def test_jev_thread_count_obeys_freefall_verdict(allow):
+    async def run():
+        c = client()
+        c.record["transcript"] = "How many agents are working in Garden?"
+        service = AsyncMock()
+        service.request.side_effect = route_replies(t3_route.COUNT)
+        provider = FakeProvider()
+        verdict = Verdict("allow" if allow else "deny", "test gate")
+        rows = [THREAD, dict(THREAD, threadId="second", status="idle")]
+        with (
+            patch.object(c.t3, "call", return_value={"threads": rows}) as call,
+            patch.object(SafetyGate, "assess", return_value=verdict) as gate,
+        ):
+            answer = desktop.assist(c.record, {}, provider, c.stop, print, "", service, True, t3_session=c.t3)
+            if allow:
+                assert await answer == "Garden · 1 of 2 threads running"
+                call.assert_awaited_once()
+            else:
+                with pytest.raises(RuntimeError, match="Stopped"):
+                    await answer
+                call.assert_not_awaited()
+            gate.assert_awaited_once()
+            assert not provider.calls
 
     asyncio.run(run())

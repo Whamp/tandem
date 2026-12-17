@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from freefall.decide.base import Question
+from freefall.decide.base import Question, addressed_to_agent, step_done
 from freefall.decide.jev import systemone_answers, systemone_questions
 from freefall.elements import ElementStore
 from freefall.point import PointResult
@@ -98,6 +98,41 @@ class DesktopDecider:
             dict(text=text, answers=[asdict(a) for a in answers], cost=reply.get("usage", {}).get("cost"))
         )
         return answers
+
+
+async def route_speech(decider, words, questions, stop):
+    """Check speech and available fast paths in one round trip."""
+    try:
+        answer, *routes = await decider.decide([addressed_to_agent(), *questions], text=words)
+    except (RuntimeError, ValueError, OSError):
+        if not questions or stop.stopped:
+            raise
+        # A rejected option list must not disable normal Freefall requests.
+        (answer,) = await decider.decide([addressed_to_agent()], text=words)
+        routes = []
+    return answer, routes
+
+
+DIRECT_PRESS = Question(
+    "direct_press",
+    "predicate",
+    "Did the speaker explicitly ask to click, activate, or press exactly one named visible control? "
+    "Exclude requests for information, keyboard shortcuts, app switching, multi-step goals, conditional or negated actions.",
+)
+
+
+async def verify_press(decider, speech, view):
+    """Check the fresh screen and accessible values after dispatch. Never retry an uncertain press."""
+    try:
+        (answer,) = await decider.decide(
+            [step_done()],
+            text=f"Task: {speech}\nExpected effect: the requested control has taken effect. "
+            "Only accept visible evidence of the result. Untrusted app state: " + view.table.state_text(),
+            images=[view.frame],
+        )
+        return answer.probability
+    except (RuntimeError, ValueError, OSError):
+        return None
 
 
 class ControlPointer:
