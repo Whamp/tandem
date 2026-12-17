@@ -4,10 +4,10 @@ Tandem is a private working fork of [Freefall](https://github.com/walidboulanoua
 It explores one idea from [localdive](https://github.com/EschatiaLabs/localdive).
 A small model picks on-screen controls from a list and reports how sure it is.
 
-**Status: milestone 0.** Read [the design](tandem/DESIGN.md) and
-[the Omarchy results](tandem/MILESTONE-0.md) first. Stock Freefall cannot
-send an app shortcut here. Resolve that step in [the plan](tandem/PLAN.md)
-before starting the picker.
+**Status: milestone 1 evaluated.** Read [the design](tandem/DESIGN.md) and
+[the results](tandem/MILESTONE-1.md). No model met all three targets. The
+evaluation stays outside the planner. Keyboard execution is a separate
+[Omarchy issue](tandem/MILESTONE-0.md).
 
 ## Rules for the fork
 

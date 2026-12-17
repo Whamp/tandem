@@ -1,0 +1,61 @@
+# Fresh control tasks. Label | two requests | row names | competing actions
+Merge|Combine these into one|Join the selected items together|Tracks,Layers|Group,Split,Link,Move
+Flatten|Collapse the layers into a single image|Make the image one layer|Photo,Drawing|Group,Hide,Duplicate,Export
+Crop|Trim the edges off the image|Cut away the outer margins|Cover,Banner|Resize,Rotate,Mask,Scale
+Rotate clockwise|Turn the picture to the right|Rotate 90 degrees right|Photo,Sketch|Rotate counterclockwise,Flip horizontally,Flip vertically,Reset
+Align left|Line the text up along the left margin|Make the left edge flush|Title,Body|Indent,Align right,Center,Justify
+Insert column|Add another vertical set of cells|Create a new column|Sales,Costs|Insert row,Split cells,Delete column,Insert chart
+Wrap text|Make long lines continue below|Fit the text on multiple lines|Caption,Description|Clip text,Auto size,Overflow,Merge
+Freeze top row|Keep the top row visible as I scroll|Lock the first row in place|Stock,Prices|Freeze first column,Unfreeze,Hide row,Sort
+Add comment|Leave a note for reviewers|Attach a comment here|Chapter,Appendix|Edit text,Reply,Resolve,Track changes
+Accept change|Keep the proposed edit|Approve this revision|Title,Summary|Accept all,Reject change,Compare,Next
+Resolve|Mark this discussion as settled|Close out the comment thread|Spelling,Layout|Delete thread,Reply,Edit,Reopen
+Mark complete|Flag this task as finished|Check this one off|Design,Research|Archive,Mark incomplete,Assign,Delete
+Assign to me|Make me responsible|Take ownership of the task|Ticket,Issue|Assign to team,Follow,Create,Unassign
+Snooze|Remind me again later|Put off this reminder|Mail,Calendar|Dismiss,Mark read,Turn off alerts,Archive
+Mark as unread|Make it look like I haven't read it|Restore the unread indicator|Work,Home|Mark as read,Star,Archive,Flag spam
+Block sender|Stop mail from this person|Prevent delivery from this address|News,Ads|Unsubscribe,Report spam,Delete,Filter
+Forward message|Send this message on to another person|Pass along this email|Orders,Updates|Reply,Compose,Share link,Reply all
+Attach file|Include a file with this email|Add a document as an attachment|Proposal,Notes|Insert link,Insert photo,Send,Save draft
+Schedule send|Deliver at a future time|Queue this message for later delivery|Welcome,Reminder|Send now,Save draft,Add event,Delay notifications
+Set reminder|Notify me ahead of time|Add an alert for this event|Meeting,Trip|Edit time,Add guest,Repeat,Cancel
+Repeat weekly|Make this recur every seven days|Set a weekly recurrence|Planning,Workout|Repeat daily,Repeat monthly,Custom,Never
+Check availability|See when people are free|Find an open time slot|Lunch,Workshop|Book room,Invite guests,Create meeting,Change time
+Add to calendar|Put this on my schedule|Create a calendar entry for this|Show,Game|RSVP,Share,Set alarm,Subscribe
+Raise hand|Signal that I want to speak|Put my virtual hand up|Class,Forum|React,Lower hand,Unmute,Chat
+Share screen|Show my display to everyone|Start presenting my screen|Call,Webinar|Share file,Camera,Record,Invite
+Turn off camera|Stop sending my video|Disable the webcam feed|Call,Preview|Turn on camera,Mute,Leave,Blur background
+Enable captions|Show live subtitles|Turn on closed captions|Lecture,Film|Audio language,Disable captions,Transcript,More
+Skip intro|Jump past the opening credits|Bypass the opening sequence|Episode,Movie|Skip ad,Next episode,Seek forward,Play
+Rewind 10 seconds|Go back ten seconds|Replay the last ten seconds|Clip,Talk|Start over,Forward 10 seconds,Previous,Pause
+Shuffle|Play tracks in random order|Mix up the playback order|Mix,Album|Repeat,Sort,Next,Play
+Loop track|Play this song over and over|Repeat only this track|Piano,Strings|Repeat playlist,Shuffle,Replay,Next
+Add to queue|Put this at the end of the playback list|Queue this to play later|Song,Podcast|Play now,Play next,Save,New playlist
+Eject|Safely remove this drive|Prepare this disk for unplugging|Backup,Camera|Format,Mount,Open,Erase
+Move to trash|Put this in the recycle bin|Discard this without permanently deleting it|Photo,Video|Delete permanently,Move,Archive,Restore
+Empty trash|Permanently clear the recycle bin|Erase everything in the trash|Local,Cloud|Restore all,Move to trash,Select all,Delete selected
+Restore original|Undo every edit to this photo|Revert the image to its original state|Portrait,Landscape|Undo last,Redo,Save copy,Reset zoom
+Extract here|Unpack into the current folder|Expand the archive in this directory|Bundle,Backup|Extract to folder,Compress,Open,Copy
+New folder|Create a directory|Make another folder|Local,Shared|New file,Upload folder,New project,Move
+Show hidden files|Reveal the dotfiles|Make invisible files visible|Home,Projects|Hide files,Show extensions,Filter,Details
+Open containing folder|Show where this file is located|Reveal this item in the file manager|Archive,Installer|Open file,Copy path,Show details,Move
+Copy path|Put the full file location on my clipboard|Copy the pathname|Source,Destination|Copy file,Copy link,Open folder,Rename
+Make available offline|Keep a copy for when I lose internet|Store this locally for offline use|Guide,Manual|Free up space,Sync now,Share,Create shortcut
+Stop syncing|Cease automatic synchronization|Turn sync off for this item|Photos,Music|Pause briefly,Sync now,Remove local files,Retry
+Check for updates|Look for a newer version|See whether an update is available|Editor,Player|Update now,Reinstall,Release notes,About
+Restart now|Reboot immediately|Restart this device right away|Phone,Tablet|Turn off,Restart later,Sign out,Sleep
+Forget network|Remove saved connection details|Erase this saved network|Cafe,Hotel|Disconnect,Connect,Edit,Share
+Pair device|Set up a Bluetooth pairing|Pair with this accessory|Headset,Keyboard|Connect,Unpair,Discover,Settings
+Test sound|Play a sample tone|Check the audio output with a test|Speakers,Headphones|Mute,Volume,Set default,Record
+Night light|Turn on warmer screen colors|Reduce blue light at night|Internal,External|Brightness,Dark mode,Contrast,Color profile
+Enable location|Allow access to my position|Switch on location services|Maps,Weather|Deny location,Open map,Set region,Reset
+Clear cache|Remove cached data|Discard temporary cached files|Browser,Reader|Clear history,Clear cookies,Reset settings,Manage storage
+Sign out|End my signed-in session|Log me out of this account|Work,Personal|Switch account,Sign out everywhere,Remove account,Lock
+Switch account|Use a different signed-in identity|Change the active account|Mail,Chat|Add account,Sign out,Edit profile,Remove account
+Cancel subscription|End this paid membership|Stop the recurring plan|Basic,Plus|Pause subscription,Change plan,Renew,Unsubscribe emails
+Apply coupon|Use my discount code|Redeem a promo code|Basket,Checkout|Apply gift card,Remove coupon,Update total,Pay
+Track shipment|Find out where my package is|Show delivery progress|Books,Clothes|Order details,Cancel order,View receipt,Return
+Request refund|Ask for my money back|Start a refund request|Order,Booking|Cancel,Return item,Get help,View receipt
+Compare|View the differences side by side|Put these next to each other for comparison|Plans,Products|Select,Preview,Sort,Filter
+Clear filters|Remove all filtering conditions|Show results without filters|Catalog,Directory|Reset sort,Clear search,Apply filters,Hide filters
+Load more|Show additional results below|Fetch another batch of entries|News,Reviews|Next page,Refresh,View details,Expand

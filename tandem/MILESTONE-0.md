@@ -84,9 +84,7 @@ the private bus could not start the accessibility registry automatically.
 I started `/usr/lib/at-spi2-registryd` inside that bus after the accessibility
 launcher and before the two fixtures. No changes to the upstream test were needed.
 
-## Next decision
+## Follow-up
 
-Keep the shortcut check open. To pass it, Freefall needs a consented way to
-send keys to the intended window with a working stop control. If the first
-version only needs named controls, explicitly narrow the scope before moving
-to model evaluations. Keep the picker separate from input and consent.
+Keyboard execution was separated from selection. [Milestone 1](MILESTONE-1.md)
+tested the latter offline. The Linux input and consent issues remain open.

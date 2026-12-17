@@ -1,0 +1,83 @@
+# Group headers define the available shortcuts. Each line has a label and two ways to ask for it.
+[desktop]
+Switch to workspace 3|Go to desktop number three|Show me workspace 3
+Move window to workspace 3|Take the active window with me to desktop three|Send this window to workspace 3 and follow it
+Move window silently to workspace 3|Send this window to the third desktop without switching|Put this on workspace 3 but keep me here
+Focus on left window|Activate the pane to my left|Select the neighboring window on the left
+Swap window to the left|Trade places with the window on the left|Exchange this pane with its left neighbor
+Move window to left monitor|Send this application window to the screen on my left|Put just this window on the left display
+Move workspace to left monitor|Move the whole desktop to the display on the left|Shift this workspace onto the left screen
+Toggle scratchpad|Show or hide the scratch space|Flip scratchpad visibility
+Move window to scratchpad|Park this window in the scratch space|Put the current pane on the scratchpad
+Close window|Dismiss just this window|Shut the active window
+Close all windows|Dismiss every window|Close everything on this desktop
+Toggle window floating/tiling|Change this window between tiled and floating|Toggle whether this window is tiled
+Next workspace|Go forward one desktop|Advance to the next workspace
+Former workspace|Go back to the desktop I last used|Return to my last active workspace
+Previous workspace|Go down one workspace number|Go to the preceding desktop in sequence
+Toggle top bar|Show or hide the status strip at the top|Flip visibility of the top panel
+Toggle window gaps|Switch the spaces between tiled windows on or off|Toggle spacing between panes
+Theme menu|Open the appearance theme chooser|Show the list of themes
+Background switcher|Choose another wallpaper|Bring up the desktop background selector
+Keybindings|Show the desktop keyboard cheat sheet|List the keyboard shortcuts
+Screenshot|Take a still image of the screen|Snap a picture of this display
+Open notification history|Show past alerts|Bring up my list of previous notifications
+Dismiss all notifications|Clear every alert|Dismiss the entire notification stack
+Dismiss last notification|Clear only the newest alert|Close the most recent notification
+[chrome]
+New window|Launch another regular browser window|Open a fresh non-private window
+New Incognito window|Start a private browsing window|Open a window in incognito mode
+New tab, and jump to it|Start another tab and select it|Open a fresh tab here
+Reopen the last closed tab|Undo closing a tab|Restore the tab I just dismissed
+Next tab|Select the tab one position to the right|Advance one tab
+Previous tab|Go one tab to the left|Select the preceding tab
+Jump to the last tab|Select the rightmost tab|Go to the final tab in the strip
+Close the current tab|Dismiss only this tab|Shut the selected tab
+Close the current window|Close this entire browser window|Dismiss this window including all its tabs
+Move the current tab left|Reorder this tab one slot to the left|Shift the selected tab leftwards
+Move the current tab right|Move this tab one slot toward the end|Shift the selected tab rightwards
+Open the home page in the current tab|Navigate home here|Show my start page in this tab
+Back|Go to the page I was just on|Navigate backwards in this tab
+Forward|Go ahead in this tab's history|Navigate forward one page
+Show or hide the bookmarks bar|Toggle the favorites toolbar|Switch the bookmark strip on or off
+Bookmarks manager|Organize my saved sites|Show where I can manage bookmarks
+History|Show the sites I visited|Open the browsing history list
+Downloads|List downloaded files|Show my download history
+Find text in the current page|Search within this document|Bring up the in-page search box
+Next find match|Advance to the next search hit|Show the following occurrence
+Previous find match|Go back one search hit|Show the preceding occurrence
+Developer tools|Open the browser inspector|Bring up the web development console
+Jump to the address bar|Focus the URL box|Select the location field
+Chrome task manager|Show the browser process list|Inspect the resources used by tabs
+# Controls also specify two possible containers and nearby competing labels.
+[control]
+Export|Save a copy for another program|Write this out to another format|March,April|Import,Share,Save,Print
+Download|Get a local copy|Fetch the file onto this computer|Budget,Forecast|Upload,Preview,Share,Copy link
+Archive|File this away without deleting it|Move this into the archive|Inbox,Receipts|Delete,Mark unread,Move,Reply
+Mute|Silence this conversation|Stop alerts for this chat|Design,Support|Leave,Pin,Unmute,Block
+Pin|Keep this at the top|Stick this above the other items|Docs,Wiki|Unpin,Move,Star,Hide
+Rename|Change what this is called|Give this a different name|Slides,Notes|Move,Duplicate,Edit,Remove
+Duplicate|Make another one just like this|Create an identical copy|Draft,Template|Copy link,Rename,Move,New
+Retry|Try that failed operation again|Repeat the failed request|Photo,Video|Restart app,Resume,Cancel,Skip
+Disconnect|End the current connection|Drop this connection|Studio,Office|Connect,Forget,Configure,Disable
+Pause|Temporarily halt playback|Stop playing for a moment|Lesson,Trailer|Stop,Resume,Play,Next
+Subscribe|Sign up for updates|Start receiving this feed|News,Events|Follow author,Unsubscribe,Share,Feedback
+Add to cart|Put this in my shopping basket|Add one to my bag|Mug,Plate|Buy now,Save for later,View cart,Remove
+Remove|Take this off the list|Remove the entry|Guest,Member|Edit,Invite,View,Promote
+Preview|Show how this will look before publishing|See a draft rendering|Header,Footer|Publish,Edit,View source,Save
+Print|Send this to the printer|Make a paper copy|Receipt,Invoice|Download,Page setup,Save as PDF,Share
+Undo|Reverse my last edit|Take back the latest change|Canvas,Timeline|Redo,Revert all,History,Restore
+Expand|Show the collapsed content|Unfold this section|Details,Summary|Collapse,Expand all,Hide,Edit
+Sort ascending|Order from smallest to largest|Put the lowest values first|Price,Quantity|Sort descending,Filter,Group,Clear sorting
+Refresh|Reload the latest data|Update this view from the server|Metrics,Logs|Reset,Sync settings,Filter,Clear
+Copy link|Put the URL on the clipboard|Copy a shareable address|Album,Playlist|Share,Copy text,Open link,Embed
+Show password|Reveal the hidden characters|Make the password readable|Account,Network|Hide password,Change password,Copy,Generate
+Reply all|Respond to everyone on the message|Answer all recipients|Invitation,Announcement|Reply,Forward,Compose,Send
+Unzip|Extract the contents|Unpack this compressed file|Images,Fonts|Compress,Open,Download,Preview
+Zoom in|Magnify this view|Make the displayed content larger|Map,Diagram|Zoom out,Fit to screen,Reset zoom,Full screen
+Save as PDF|Write a portable document file|Save a PDF version|Statement,Report|Save,Print,Export CSV,Save as image
+Reject|Decline the request|Turn this down|Travel,Supplies|Accept,Defer,Comment,Cancel
+Uninstall|Remove the installed application|Take this app off the computer|Calc,Writer|Disable,Update,Install,Repair
+Set as default|Use this as the standard choice|Make this the default option|Blue,Green|Reset to default,Select,Test,Configure
+Join|Enter this meeting|Connect me to the call|Weekly,Review|Schedule,Leave,Invite,Copy link
+Reschedule|Pick a new time|Change the scheduled date|Demo,Standup|Cancel,Edit guests,Duplicate,Confirm

@@ -1,6 +1,7 @@
 # Choosing a control on Omarchy
 
-Research snapshot, 2026-12-16. No inference calls or local deployments yet.
+Research snapshot, 2026-12-16. See [the hosted results](MILESTONE-1.md)
+for actual cost, latency and selection errors. No local models were deployed.
 
 ## First experiment
 

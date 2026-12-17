@@ -1,7 +1,8 @@
 # Tandem design
 
 The picker is a proposal. [Milestone 0](MILESTONE-0.md) tested stock Freefall
-on Omarchy on 2026-12-16.
+on Omarchy on 2026-12-16. [Milestone 1](MILESTONE-1.md) found no model
+that met all three targets. Keyboard execution is a separate problem.
 
 ## The idea
 
