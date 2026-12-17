@@ -9,7 +9,7 @@ from freefall.commands import Command
 from freefall.safety.killswitch import KillSwitch
 from tandem.intent import TARGETS
 from tandem.omarchy import Destination, command, cua, destination
-from tandem.screen import Snapshot, active_window
+from tandem.screen import Snapshot, accessible, active_window, controls
 
 
 async def check_window(view: Snapshot, stop: KillSwitch):
@@ -220,6 +220,22 @@ async def execute_input(cmd: Command, view: Snapshot, stop: KillSwitch, mode: st
         n = cmd.args["el"]
         if cmd.args["table"] != view.table.table or n not in view.tokens:
             raise RuntimeError("stale_target")
+        el = cmd.args["element"]
+        if (
+            cmd.verb == "el_press"
+            and mode == "drive"
+            and not cmd.args.get("ax_only")
+            and el["role"] in {"menu item", "check menu item", "radio menu item"}
+        ):
+            # Chromium exposes menu items as "select", which Cua cannot click
+            # reliably. Confirm the menu is still open before one pointer press.
+            current, _ = controls(view.window, view.frame, await accessible(view.window))
+            if current.get(n) != el:
+                raise RuntimeError("stale_target")
+            await check_window(view, stop)
+            x, y = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+            click = Command("click", {"x": x, "y": y, "count": 1}, cmd.raw)
+            return await drive_input(click, view, stop, held)
         args = {"element_token": view.tokens[n]}
         tool = "click"
         if cmd.verb == "el_type":

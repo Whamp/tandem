@@ -145,3 +145,26 @@ def test_recording_omits_password_windows_and_pairs_drags(tmp_path):
     assert "sensitive" not in raw and "example" in raw
     drag = json.loads(raw)["data"]["events"][-1]
     assert drag["gesture"] == "drag" and drag["start_ms"] == 1500 and drag["origin"] == dict(x=1, y=2)
+
+
+def test_saved_correction_includes_only_latest_missed_follow_up(tmp_path):
+    async def run():
+        feedback.remember("week", dict(source="microphone", outcome="done", transcript="Show me my week"))
+        session = voice.VoiceSession(live=True, planner=voice.TERRA, terra=None)
+        teacher = session.teacher = teaching.Teacher(print)
+        teacher.begin_request("week")
+        ignored = Answer("addressed", "predicate", probability=0.01)
+        with patch("tandem.desktop.DesktopDecider.decide", return_value=[ignored]):
+            await session.handle("hello there", 80, False)
+            await session.handle("What about next week?", 90, False)
+        assert not list(tmp_path.rglob("voice-*.jsonl"))
+        teacher.toggle()
+        assert teacher.task
+        teacher.toggle()
+        await teacher.task
+        assert teacher.ignored_speech is None
+
+    asyncio.run(run())
+    demo = json.loads(next(tmp_path.rglob("demonstration-*.jsonl")).read_text())["data"]
+    assert demo["voice_id"] == "week"
+    assert [e["text"] for e in demo["events"] if e["kind"] == "ignored_speech"] == ["What about next week?"]

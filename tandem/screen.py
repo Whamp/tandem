@@ -156,7 +156,7 @@ async def capture(session, previous: Snapshot | None, pending=None) -> Snapshot:
         now,
         changed=previous is None or previous.frame.jpeg != data,
         label=window["class"],
-        meta={"captured": now},
+        meta={"captured": now, "window_title": window.get("title", "")},
     )
     if any(el.get("is_password") and el.get("focused") for el in elements):
         frame.meta["password"] = True

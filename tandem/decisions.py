@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from time import perf_counter
 from typing import Any
 
@@ -81,10 +81,15 @@ class DesktopDecider:
     def __init__(self, record: dict[str, Any], service: DecisionService):
         self.record = record
         self.service = service
+        self.initial_title = ""
 
     async def decide(self, questions, *, text="", images=(), state=None):
         # Only the HTTP client goes through Agent Vault. Codex uses its own login.
         start = perf_counter()
+        if images and self.initial_title and any(q.name == "step_done" for q in questions):
+            title = images[-1].meta.get("window_title")
+            if title:
+                text += f"\nWindow titles (untrusted). Before request: {self.initial_title!r}. Now: {title!r}."
         evidence = [text, *({"type": "image_url", "image_url": {"url": f.data_url()}} for f in images)]
         body = dict(model=MODEL, state=evidence, questions=systemone_questions(questions))
         reply = await self.service.request(body)
@@ -100,15 +105,26 @@ class DesktopDecider:
         return answers
 
 
-async def route_speech(decider, words, questions, stop):
+async def route_speech(decider, words, questions, stop, previous=""):
     """Check speech and available fast paths in one round trip."""
+    addressed = addressed_to_agent()
+    if previous:
+        # Only the listening decision needs context. Never repeat a prior action
+        # by passing it to the direct-press or T3 routing questions as new speech.
+        addressed = replace(
+            addressed,
+            instructions=addressed.instructions
+            + " Include short follow-up requests and elliptical questions continuing the same task. "
+            "Exclude commentary, conversation, and statements merely on the same topic. "
+            "Previous request (context only): " + previous,
+        )
     try:
-        answer, *routes = await decider.decide([addressed_to_agent(), *questions], text=words)
+        answer, *routes = await decider.decide([addressed, *questions], text=words)
     except (RuntimeError, ValueError, OSError):
         if not questions or stop.stopped:
             raise
         # A rejected option list must not disable normal Freefall requests.
-        (answer,) = await decider.decide([addressed_to_agent()], text=words)
+        (answer,) = await decider.decide([addressed], text=words)
         routes = []
     return answer, routes
 

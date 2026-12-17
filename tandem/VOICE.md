@@ -13,7 +13,7 @@ Try these commands.
 - “Hey Tandem, open my browser.”
 - “Show me my tabs.”
 - “Which tab is active?”
-- “Open my calendar.”
+- “Open my calendar.” Then “Show me my week.” Then “What about next week?”
 - “Show my messages.”
 - “Switch to the browser and then switch to T3 Code.”
 - “Go to workspace number three.”
@@ -36,12 +36,18 @@ executor, stop handling and result checks. It captures the focused window
 with grim and reads its visible controls through Cua Driver while a task is
 active. It refreshes after each action. It checks focus before posting input.
 Drive supports typing, shortcuts, clicks, pointer moves, scrolling, drags and held keys or buttons.
+For an accessible menu item in Drive, Tandem rechecks its name, position and
+availability and clicks its center once. This handles menus that expose a
+selection action that Cua Driver cannot activate directly.
 Tandem releases held inputs when a request ends or you take over.
 Background does not post keys or pixel clicks.
 
 [The decision model](decisions.py) is Jev 1.16 on OpenRouter. It checks
 whether speech is addressed to the assistant, whether a plan is stale and
-whether the screen shows completion. In live mode the speech check also
+whether the screen shows completion. The listening check sees the prior
+request to recognize short follow-ups. Result checks include the window
+title before and after the request so Jev can compare dates and views.
+In live mode the speech check also
 asks if one control press or a T3 lookup can answer the entire request.
 Jev can choose a control for a direct request like “Click the highlighter”
 or a planner's `point` instruction from the fresh Freefall table
@@ -149,8 +155,11 @@ Use `tandem flag "opened the wrong tab"` for a failure note without recording.
 
 With trace collection on, the voice service keeps the planner's initial view
 and up to 32 recent views in memory. It samples for about five seconds after
-a request to catch early corrections. Starting another request or turning off
-voice clears that buffer. Only an explicitly saved correction includes it.
+a request to catch early corrections. If Tandem mistook a follow-up for
+background speech, the buffer also holds the latest ignored transcript
+since that request. Starting another request or turning off voice clears
+the buffer. Only an explicitly saved correction includes it.
+
 Negative timestamps precede the handoff. Pointer and shortcut events start
 at the handoff. The recorder uses Linux input devices through evdev. It stores
 mouse button positions, scroll ticks, shortcuts and navigation keys. It drops

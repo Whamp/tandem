@@ -11,7 +11,7 @@ from PIL import Image
 from freefall.decide.base import Answer
 from freefall.providers.fake import FakeProvider
 from freefall.safety.killswitch import KillSwitch
-from tandem import desktop, inputs, screen
+from tandem import desktop, inputs, omarchy, screen
 from tandem.decisions import ControlPointer, DecisionService
 
 WINDOW = dict(pid=42, address="0x12", title="Scratch", at=[100, 100], size=[600, 400], **{"class": "Garden"})
@@ -277,7 +277,7 @@ def test_voice_single_press_checks_result_and_never_repeats(confidence, verifica
         Image.new("RGB", (300, 200), "yellow").save(second, "JPEG")
         with (
             patch.object(desktop, "command", return_value="[]"),
-            patch.object(screen, "active_window", return_value=WINDOW),
+            patch.object(screen, "active_window", side_effect=[WINDOW] * 2 + [dict(WINDOW, title="Marked")] * 2),
             patch.object(screen, "screenshot", side_effect=[image(), (second.getvalue(), (300, 200))]),
             patch.object(screen, "accessible", return_value=[button("Highlighter")]),
             patch.object(desktop, "execute_input") as post,
@@ -289,6 +289,8 @@ def test_voice_single_press_checks_result_and_never_repeats(confidence, verifica
         else:
             post.assert_awaited_once()
             assert not provider.calls
+            evidence = service.request.await_args.args[0]["state"][0]
+            assert "Scratch" in evidence and "Marked" in evidence
             assert client.record["verified_p"] == verification
             assert client.record["outcome"] == ("verified" if verification > 0.95 else "unverified")
             assert service.request.await_args.args[0]["state"][1]["type"] == "image_url"
@@ -308,5 +310,86 @@ def test_only_share_a_pending_control_read_in_the_same_window(changed):
             assert current.await_count == int(changed)
             # Once the read has completed, it cannot supply a subsequent frame.
             assert (await screen.current_controls(WINDOW, read))[0]["label"] == "Fresh"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["drive", "background", "ax_only", "dismissed"])
+def test_menu_press_rechecks_target_and_uses_one_drive_click(mode):
+    async def run():
+        item = dict(button("Week W"), role="menu item", actions=["select"])
+        client = await client_with([item], drive=mode != "background")
+        assert client.view
+        request = dict(line="press #1", frame_seq=client.view.frame.seq, cmd_id="example", ax_only=mode == "ax_only")
+        with (
+            patch.object(inputs, "active_window", return_value=WINDOW),
+            patch.object(inputs, "accessible", return_value=[] if mode == "dismissed" else [item]),
+            patch.object(inputs, "command", return_value='{"x":190,"y":138}') as send,
+            patch.object(inputs, "cua", return_value={"ok": True}) as cua,
+            patch.object(client, "refresh", return_value=client.view),
+        ):
+            await client.execute(request)
+        step = client.record["steps"][-1]
+        if mode == "drive":
+            cua.assert_not_awaited()
+            assert step["posted"]
+            assert "x = 190, y = 138" in send.await_args_list[0].args[-1]
+            assert [c.args for c in send.await_args_list if c.args[0] == "ydotool"] == [
+                ("ydotool", "click", "-r", "1", "0xC0")
+            ]
+        elif mode == "dismissed":
+            send.assert_not_awaited()
+            cua.assert_not_awaited()
+            assert not step["posted"] and step["error"] == "stale_target"
+        else:
+            send.assert_not_awaited()
+            cua.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_follow_up_context_only_goes_to_the_listening_question(retry):
+    service = AsyncMock(spec=DecisionService)
+    ignored = {"answers": {"addressed_to_agent": {"type": "noul", "noul": 0.01}}}
+    if retry:
+        service.request.side_effect = [RuntimeError(), ignored]
+    else:
+        ignored["answers"]["direct_press"] = {"type": "noul", "noul": 0.01}
+        service.request.return_value = ignored
+    record = dict(transcript="What about next week?", live=True, steps=[])
+    previous = "Show me my week."
+    asyncio.run(desktop.assist(record, {}, None, KillSwitch(), print, previous, service, True))
+    assert record["outcome"] == "ignored"
+    assert service.request.await_count == 1 + int(retry)
+    for call in service.request.await_args_list:
+        payload = call.args[0]
+        assert payload["state"] == ["What about next week?"]
+        for name, question in payload["questions"].items():
+            assert (previous in question["instructions"]) == (name == "addressed_to_agent")
+
+
+def test_cancelled_capture_drains_child_output_before_returning():
+    async def run():
+        child = AsyncMock(returncode=None)
+        child.kill = lambda: None
+        reading = asyncio.Event()
+        drained = asyncio.Event()
+
+        async def communicate(data=None):
+            if reading.is_set():
+                drained.set()
+                return b"", None
+            reading.set()
+            await asyncio.Event().wait()
+
+        child.communicate.side_effect = communicate
+        with patch.object(asyncio, "create_subprocess_exec", return_value=child):
+            capture = asyncio.create_task(omarchy.command_bytes("grim"))
+            await reading.wait()
+            capture.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await capture
+            assert drained.is_set()
 
     asyncio.run(run())

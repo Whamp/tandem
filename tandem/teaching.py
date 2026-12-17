@@ -102,6 +102,7 @@ class Teacher:
         self.status = status
         self.interrupt = interrupt
         self.history = deque(maxlen=32)
+        self.ignored_speech = None
         self.initial = None
         self.voice_id = None
         self.tail = None
@@ -114,6 +115,7 @@ class Teacher:
     def begin_request(self, voice_id):
         self.stop_tail()
         self.history.clear()
+        self.ignored_speech = None
         self.initial = None
         self.voice_id = voice_id
 
@@ -160,6 +162,9 @@ class Teacher:
                 if self.initial:
                     self.events.append(self.initial)
                 self.events.extend(self.history)
+                if self.ignored_speech:
+                    self.events.append(self.ignored_speech)
+                    self.ignored_speech = None
             if entry.get("outcome") == "pending":
                 entry["outcome"] = "interrupted"
         self.finished.clear()

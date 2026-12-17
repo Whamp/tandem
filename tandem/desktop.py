@@ -166,6 +166,8 @@ class OmarchyClient:
                 raise RuntimeError("stale_target")
             if cmd.verb != "release" and item["frame_seq"] < self.focus_since:
                 raise RuntimeError("Focus changed")
+            if item.get("ax_only"):
+                cmd.args["ax_only"] = True
             self.status("Working…")
             target = await execute_input(cmd, view, self.stop, self.session.mode, self.names, self.windows, self.held)
             at = self.session.clock.now()
@@ -296,6 +298,7 @@ class OmarchyClient:
             brain.hints.append(self.t3.planner_hint())
         # Keep the existing safety decider independent from the picker.
         brain.killswitch = brain.executor.killswitch = self.stop
+        decider.initial_title = view.window.get("title", "")
         brain.decider = decider
         brain.telemetry = self
         brain.pointer = ControlPointer(session.elements, decider)
@@ -373,7 +376,7 @@ async def assist(
     if t3_session and record["live"]:
         questions.extend(thread_questions(t3_session))
     try:
-        answer, routes = await route_speech(decider, record["transcript"], questions, stop)
+        answer, routes = await route_speech(decider, record["transcript"], questions, stop, previous)
         if answer.probability is not None and answer.probability < 0.5:
             record["outcome"] = "ignored"
             return "Listening"

@@ -216,6 +216,8 @@ class VoiceSession:
         finally:
             record["total_after_detection_ms"] = self.queue_ms + stt_ms + round((perf_counter() - start) * 1000)
             # The session can take the next command while rclone uploads this one.
+            if record["outcome"] == "ignored" and teacher:
+                teacher.ignored_speech = dict(t=perf_counter(), kind="ignored_speech", text=transcript)
             if record["outcome"] != "ignored":
                 with suppress(OSError):
                     remember(voice_id, record)
@@ -238,10 +240,11 @@ class VoiceSession:
 
         busy = False
 
-        def discard_controls():
-            if self.pending_controls:
-                self.pending_controls.cancel()
-                self.pending_controls = None
+        async def discard_controls():
+            pending, self.pending_controls = self.pending_controls, None
+            if pending:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
 
         async def process() -> None:
             nonlocal busy
@@ -253,7 +256,7 @@ class VoiceSession:
                 try:
                     await self.handle(words, duration, replay)
                 finally:
-                    discard_controls()
+                    await discard_controls()
                     busy = False
                     requests.task_done()
 
@@ -285,7 +288,7 @@ class VoiceSession:
         try:
             async for pcm in utterances(chunks, voiced, hearing):
                 if preload and not busy and not (teacher and teacher.task) and not self.t3.selected:
-                    discard_controls()
+                    await discard_controls()
                     self.pending_controls = asyncio.create_task(preload_controls())
                 start = perf_counter()
                 transcript = await asyncio.to_thread(transcribe, pcm)
@@ -318,7 +321,7 @@ class VoiceSession:
                     await requests.join()
         finally:
             self.stop.trigger("listener closed")
-            discard_controls()
+            await discard_controls()
             worker.cancel()
             with suppress(asyncio.CancelledError):
                 await worker

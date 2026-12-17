@@ -29,7 +29,9 @@ async def command_bytes(*args: str, stdin: bytes | None = None) -> bytes:
     finally:
         if proc.returncode is None:
             proc.kill()
-            await proc.wait()
+            # A cancelled screen read can leave a full stdout pipe. wait()
+            # alone cannot finish until that pipe has been drained.
+            await proc.communicate()
     if proc.returncode:
         raise RuntimeError(f"{args[0]} failed")
     return output
