@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from collections.abc import Callable
 from hashlib import sha256
 from pathlib import Path
 from random import Random
@@ -26,9 +27,15 @@ INSTRUCTION = (
 SCOPES = {"desktop": "Omarchy desktop binding", "chrome": "Focused Chrome shortcut", "control": "Visible button"}
 
 
-def selection_request(case: Case, model: str) -> tuple[str, dict[str, Any], dict[str, str]]:
+Request = tuple[str, dict[str, Any], dict[str, str]]
+
+
+def selection_request(case: Case, model: str) -> Request:
     """Send the same lettered options to the decision API and planner."""
-    options = dict(zip(ascii_uppercase, case.shortlist))
+    return choice_request(case, model, dict(zip(ascii_uppercase, case.shortlist)))
+
+
+def choice_request(case: Case, model: str, options: dict[str, str]) -> Request:
     criteria = {**options, "NONE": "None of these"}
     state = f"{SCOPES[case.group]}. Target: {case.target}"
     if model == PLANNER:
@@ -73,11 +80,19 @@ def collect(model: str, output: Path, limit: int | None, validation: bool) -> No
     """Record one sequential stream of synthetic queries through the vault proxy."""
     tasks = load_cases(validation=validation)
     cases = [c for c in tasks if c.needs_call]
+    record(model, output, cases, selection_request, limit)
+
+
+def record(
+    model: str, output: Path, cases: list[Case], build: Callable[[Case, str], Request], limit: int | None = None
+) -> None:
+    """Collect a reproducible stream with one connection and one cold request."""
+    cases = cases.copy()
     Random(42).shuffle(cases)
     with httpx.Client(base_url="https://openrouter.ai/api/v1/", timeout=15) as client, output.open("x") as log:
         for index, case in enumerate(cases[:limit]):
             start = perf_counter()
-            path, body, options = selection_request(case, model)
+            path, body, options = build(case, model)
             row = {"case": case.key, "model": model, "digest": request_digest(body), "cold": index == 0}
             try:
                 response = client.post(path, json=body)
@@ -92,6 +107,8 @@ def collect(model: str, output: Path, limit: int | None, validation: bool) -> No
                 )
                 picked, score = parse_choice(reply, options, model == PLANNER)
                 row.update(pick=picked, score=score)
+                if model != PLANNER:
+                    row["probabilities"] = reply["answers"]["pick"]["probabilities"]
             except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, IndexError) as error:
                 row.update(error=type(error).__name__, pick=None, score=None)
                 print(case.key, type(error).__name__, flush=True)

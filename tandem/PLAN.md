@@ -33,13 +33,14 @@ execution is tracked separately.
 
 ## Milestone 1: which steps benefit from a decision model?
 
-[Results](MILESTONE-1.md). No model met all three targets. Keep the conservative
-text matcher as the reference. Stop before adding a model to Freefall.
+[Initial results](MILESTONE-1.md) and [follow-up experiments](SELECTION.md).
+Keep the conservative text matcher as the reference. Test actual planner
+requests and changing control lists before adding a model to Freefall.
 
 Replay saved cases without driving the desktop or changing the planner loop.
 Keep automated tests offline. Run hosted comparisons as separate experiments
-using only synthetic or public examples. Send the target and options, with no
-screenshots, private labels or text to type.
+using synthetic or public examples. The vision study uses generated panels.
+Keep real screenshots, private labels and text to type off hosted services.
 
 - [x] Start with about 300 cases. Label the correct option or "none of these".
       Separate desktop bindings, focused app shortcuts and visible controls.

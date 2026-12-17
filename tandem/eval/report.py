@@ -4,14 +4,14 @@ import argparse
 import json
 import math
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from statistics import median
 from typing import Any
 
 from freefall.live.resolve import match_ax, words
 from tandem.eval.cases import Case, load_cases
-from tandem.eval.hosted import MODELS, PLANNER, request_digest, selection_request
+from tandem.eval.hosted import MODELS, PLANNER, Request, request_digest, selection_request
 
 
 def baseline(case: Case) -> str | None:
@@ -44,6 +44,12 @@ def upstream_match(case: Case) -> str | None:
 
 
 def read_log(path: Path, cases: list[Case], model: str) -> dict[str, dict[str, Any]]:
+    return read_records(path, [c for c in cases if c.needs_call], model, selection_request)
+
+
+def read_records(
+    path: Path, requested: list[Case], model: str, build: Callable[[Case, str], Request]
+) -> dict[str, dict[str, Any]]:
     """Refuse duplicate, incomplete or stale model outputs."""
     rows = {}
     for line in path.read_text().splitlines():
@@ -51,12 +57,11 @@ def read_log(path: Path, cases: list[Case], model: str) -> dict[str, dict[str, A
         if row["case"] in rows or row["model"] != model:
             raise ValueError(f"Duplicate case or wrong model in {path}")
         rows[row["case"]] = row
-    requested = [c for c in cases if c.needs_call]
     if set(rows) != {c.key for c in requested}:
         raise ValueError(f"Incomplete or different case set in {path}")
     for c in requested:
         row = rows[c.key]
-        _, body, options = selection_request(c, model)
+        _, body, options = build(c, model)
         if row["digest"] != request_digest(body) or row["pick"] not in [None, *options.values()]:
             raise ValueError(f"Stale or invalid result for {c.key}")
     return rows

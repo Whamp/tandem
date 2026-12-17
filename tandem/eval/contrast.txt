@@ -1,0 +1,36 @@
+# Two distinct actions, two short requests, other menu items (last one replaces a missing action).
+[desktop]
+Focus on right window|Swap window to the right|Focus window to my right|Swap with right neighbor|Focus on left window,Close window,Toggle scratchpad,Move window to right monitor,Next workspace
+Move window silently to workspace 7|Move window to workspace 7|Send window to 7 and stay here|Move window to 7 and follow it|Switch to workspace 7,Move window to workspace 8,Move window silently to workspace 8,Toggle window gaps
+Switch to workspace 6|Move window to workspace 6|Show desktop 6|Send this window to desktop 6|Switch to workspace 5,Switch to workspace 9,Move window to workspace 5,Move window to workspace 9,Close window
+Move workspace to right monitor|Move window to right monitor|Move entire desktop to right display|Move only this window to right display|Move workspace to left monitor,Move window to left monitor,Swap window to the right,Focus on right window
+[chrome]
+Reload|Hard reload|Refresh using cache|Refresh bypassing cache|Back,Forward,Stop,Home,New tab,History,View page source
+Close other tabs|Close tabs to the right|Close every tab except this one|Close only tabs after this one|Close tab,Pin tab,Duplicate,New tab,New window,Move tab to new window
+Save page as|Print page|Save current page to disk|Open print dialog|Copy URL,Share page,Bookmark tab,Find in page,View source
+Reopen closed window|Reopen closed tab|Restore last browser window|Recover last individual tab|New window,New tab,History,Downloads,Bookmarks,New private window
+[control]
+Reply all|Reply|Respond to everyone|Respond to sender alone|Forward,Delete,Mark unread,Archive,Report spam,Print,Move,New message
+Select all layers|Select next layer|Select every layer|Select layer below|Duplicate layer,Lock layer,Hide layer,Select previous layer,New layer,Group layers
+Send now|Schedule send|Deliver immediately|Choose a delivery time|Save draft,Discard,Attach,Insert link,Add recipient
+Save as PNG|Save as JPEG|Export a PNG|Export a JPG|Save as TIFF,Save as PDF,Save as SVG,Save as WebP,Cancel
+Undo last edit|Redo last edit|Reverse the latest change|Reapply the last undone change|Copy,Paste,Cut,Clear formatting,Select all,Find,Replace
+Uninstall|Disable|Remove this extension|Turn extension off but keep installed|Update,Settings,Details,Enable,Reload
+Set as wallpaper|Set as lock screen|Use as desktop background|Use on lock screen|Open,Edit,Rotate,Share,Copy,Save as,Delete
+Zoom to selection|Zoom to fit page|Fit selected objects|Fit whole page|Actual size,Zoom in,Zoom out,Fit width,Full screen
+Insert above|Insert below|Add row before this one|Add row after this one|Insert left,Insert right,Remove row,Clear cells,Merge cells,Sort rows
+Reconnect|Disconnect|Connect again|End connection|New connection,Forget,Properties,Refresh,Copy address
+Move to beginning|Move to end|Make this the first item|Make this the final item|Move up,Move down,Duplicate,Delete,Sort
+Accept this change|Accept all changes|Approve just this edit|Approve every edit|Reject this change,Reject all changes,Next change,Previous change,Review
+[rows]
+# Button, request without a row, two visible rows, an absent row, unrelated options
+Retry|Try again|Nightly build|Release build|Hotfix build|Details,Cancel,View log,Refresh
+Install|Add this package|Clock|Notes|Timer|Details,Remove,Update,Search
+Remove access|Revoke permissions|Alex|Sam|Robin|View details,Edit access,Invite,Copy link
+Open folder|Show directory|Downloads|Documents|Pictures|Copy path,Properties,Refresh,New folder
+Resume|Continue transfer|Backup|Images|Music|Pause,Cancel,Clear,Properties
+Check status|Show current state|Cluster 1|Cluster 2|Cluster 3|Stop,Start,Refresh,Logs
+Mark complete|Finish task|Design|Review|Research|Edit,Reassign,Delete,Comment
+Turn off|Disable device|Front light|Desk light|Porch light|Configure,Turn on,Rename,Add device
+Revert|Undo changes|Draft A|Draft B|Draft C|Edit,Show diff,Publish,Save
+Connect|Join network|Coffee Shop|Office|Guest|Forget,Details,Scan,Settings

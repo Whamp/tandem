@@ -1,8 +1,10 @@
 # Choosing a control on Omarchy
 
-**Keep the text matcher and defer uncertain requests.** On 2026-12-16, none of
-the three decision models met the [targets](PLAN.md) for accuracy, coverage and
-speed together. I left the planner, safety checks and keyboard execution unchanged.
+**Keep the text matcher and defer uncertain requests.** At the original cutoffs,
+none of the three decision models met all [targets](PLAN.md) on 2026-12-16.
+The [independent review and follow-up](SELECTION.md) found that calibration
+and list size materially changed the results. The planner, safety checks
+and keyboard execution stayed unchanged.
 
 The main failure was accepting a nearby action when the right one was missing.
 For example, Elephant chose “Move window to workspace 3” with probability 0.995

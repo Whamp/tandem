@@ -1,8 +1,8 @@
 # Tandem design
 
 The picker is a proposal. [Milestone 0](MILESTONE-0.md) tested stock Freefall
-on Omarchy on 2026-12-16. [Milestone 1](MILESTONE-1.md) found no model
-that met all three targets. Keyboard execution is a separate problem.
+on Omarchy on 2026-12-16. The [first study](MILESTONE-1.md) and [follow-up](SELECTION.md)
+leave the picker outside the planner. Keyboard execution is a separate problem.
 
 ## The idea
 
@@ -74,7 +74,9 @@ flowchart TD
 ```
 
 1. Wait for a list of controls that is newer than the last action.
-2. Build the shortlist. Controls in an open menu or dialog come first.
+2. Put controls in an open menu or dialog first. The proposed 19-item cap
+   above dropped valid controls in the [larger replay](SELECTION.md). Compare
+   the full eligible list before imposing a cap.
 3. Score the options. A localdive-style model scores one letter per option
    from the first token. A hosted decision API can return probabilities directly.
 4. If it is sure, turn the step into an ordinary `press #N` or `type #N "..."`.

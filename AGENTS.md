@@ -5,9 +5,9 @@ It explores one idea from [localdive](https://github.com/EschatiaLabs/localdive)
 A small model picks on-screen controls from a list and reports how sure it is.
 
 **Status: milestone 1 evaluated.** Read [the design](tandem/DESIGN.md) and
-[the results](tandem/MILESTONE-1.md). No model met all three targets. The
-evaluation stays outside the planner. Keyboard execution is a separate
-[Omarchy issue](tandem/MILESTONE-0.md).
+[the results](tandem/MILESTONE-1.md), including the [independent review and
+follow-up](tandem/SELECTION.md). The evaluation stays outside the planner.
+Keyboard execution is a separate [Omarchy issue](tandem/MILESTONE-0.md).
 
 ## Rules for the fork
 
