@@ -8,7 +8,7 @@ from tandem.eval.planner import DEEPSEEK, TERRA
 
 
 def plan(_):
-    return {"answer": '["Next day","Thursday, December 17"]'}
+    return {"answer": '["Next day",{"day":"2026-12-17"}]'}
 
 
 def test_plan_uses_the_observation_without_an_outcome_menu():
@@ -16,15 +16,15 @@ def test_plan_uses_the_observation_without_an_outcome_menu():
     assert "today in day view" in text
     assert "Thursday, December 17" not in text
     assert "States:" not in text
-    assert run_desktop_step("calendar-next", lambda: "day", plan)["status"] == "dry-run"
+    assert run_desktop_step("calendar-next", lambda: "Wednesday, December 16", plan)["status"] == "dry-run"
 
 
 def test_focus_changed_while_the_planner_was_thinking():
-    observations = iter(["thread", "terminal"])
+    observations = iter([{"search_scope": "closed"}, {"search_scope": "terminal"}])
     row = run_desktop_step(
         "t3-find",
         lambda: next(observations),
-        lambda _: {"answer": '["Find in current thread","thread search"]'},
+        lambda _: {"answer": '["Find in current thread",{"search_scope":"thread"}]'},
         dispatch=lambda _: pytest.fail("stale action"),
         wait=lambda: pytest.fail("no press"),
     )
@@ -35,7 +35,7 @@ def test_focus_changed_while_the_planner_was_thinking():
 def test_no_input_without_an_action_and_prediction(answer, status):
     row = run_desktop_step(
         "t3-ambiguous",
-        lambda: "thread",
+        lambda: "no thread search",
         lambda _: {"answer": answer},
         dispatch=lambda _: pytest.fail("unexpected input"),
         wait=lambda: pytest.fail("no press"),
@@ -45,7 +45,11 @@ def test_no_input_without_an_action_and_prediction(answer, status):
 
 def test_gate_refusal_ends_the_step():
     row = run_desktop_step(
-        "calendar-next", lambda: "day", plan, dispatch=lambda _: False, wait=lambda: pytest.fail("no press")
+        "calendar-next",
+        lambda: "Wednesday, December 16",
+        plan,
+        dispatch=lambda _: False,
+        wait=lambda: pytest.fail("no press"),
     )
     assert row["status"] == "refused"
 
@@ -61,7 +65,7 @@ def test_acknowledgement_is_insufficient_and_a_wrong_prediction_is_visible():
     assert score_desktop_step(row, gold) == "verified"
     assert score_desktop_step(dict(row, before=after), gold) == "miss"
     assert score_desktop_step(dict(row, after="week grid visible"), gold) == "miss"
-    assert score_desktop_step(dict(row, answer='["Next day","Friday"]'), gold) == "outcome only"
+    assert score_desktop_step(dict(row, answer='["Next day",{"day":"2026-12-18"}]'), gold) == "outcome only"
 
 
 @pytest.mark.parametrize("model", [DEEPSEEK, TERRA])

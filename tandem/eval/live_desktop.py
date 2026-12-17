@@ -7,7 +7,9 @@ from time import perf_counter
 from typing import Any
 
 from tandem.eval.desktop import DATA
+from tandem.eval.state import Observation, observed_properties, state_confirmed, state_prompt, valid_state_plan
 
+# Frozen free-text baseline for the original study.
 # The planner knows the sensor's format, but gets no list of possible answers.
 DESKTOP_FORMATS = {
     "T3 Code": "Give the component that becomes visible, using one noun for a drawer or '<scope> search' for search.",
@@ -60,23 +62,25 @@ def confirms_desktop_prediction(before: str, after: str, prediction: str) -> boo
 
 def run_desktop_step(
     task: str,
-    observe: Callable[[], str],
+    observe: Callable[[], Observation],
     plan: Callable[[str], dict[str, Any]],
     *,
     dispatch: Callable[[str], bool] | None = None,
-    wait: Callable[[], str] | None = None,
+    wait: Callable[[], Observation] | None = None,
 ) -> dict[str, Any]:
     """Default to planning only. A live client supplies guarded dispatch and a fresh sensor read."""
     start = perf_counter()
     before = observe()
+    if not observed_properties(before):
+        return dict(task=task, before=before, status="unreadable")
     sent = perf_counter()
-    row = dict(plan(desktop_prompt(task, before)), task=task, before=before)
+    row: dict[str, Any] = dict(plan(state_prompt(task, before)), task=task, before=before)
     row["plan_ms"] = round(1000 * (perf_counter() - sent), 1)
     try:
         answer = json.loads(row["answer"])
     except (json.JSONDecodeError, TypeError):
         answer = None
-    if not isinstance(answer, list) or len(answer) != 2 or not all(isinstance(x, str) and x.strip() for x in answer):
+    if answer is None or not valid_state_plan(task, before, answer):
         return dict(row, status="deferred" if answer == [None, None] else "invalid")
     if dispatch is None or wait is None:
         return dict(row, status="dry-run")
@@ -87,7 +91,7 @@ def run_desktop_step(
         return dict(row, status="refused")
     ack = perf_counter()
     after = wait()
-    confirmed = confirms_desktop_prediction(before, after, answer[1])
+    confirmed = state_confirmed(task, before, after, answer)
     end = perf_counter()
     return dict(
         row,
@@ -105,12 +109,19 @@ def score_desktop_step(row: dict[str, Any], gold: list[str | None]) -> str:
     action, target = gold
     if target is None:
         return "deferred" if row["status"] == "deferred" else "miss"
-    if row["status"] != "observed" or row["before"] == row["after"] or row["after"] != target:
+    if row["status"] != "observed" or row["before"] == row["after"]:
+        return "miss"
+    required = observed_properties(target)
+    if row["after"] != target and (not required or not required.items() <= observed_properties(row["after"]).items()):
         return "miss"
     choice, prediction = json.loads(row["answer"])
     if choice != action:
         return "miss"
-    if confirms_desktop_prediction(row["before"], row["after"], prediction):
+    if isinstance(prediction, dict):
+        matched = state_confirmed(row["task"], row["before"], row["after"], [choice, prediction])
+    else:
+        matched = confirms_desktop_prediction(row["before"], row["after"], prediction)
+    if matched:
         return "verified"
     return "outcome only"
 

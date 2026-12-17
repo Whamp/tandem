@@ -11,7 +11,7 @@ from freefall.types import Message
 DEEPSEEK = "deepseek-v4.1-flash"
 TERRA = "gpt-6.1-terra"
 GO_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
-EFFORTS = {DEEPSEEK: ("low", "high", "max"), TERRA: ("low", "medium", "high", "xhigh", "max", "ultra")}
+EFFORTS = {DEEPSEEK: ("low", "medium", "high", "max"), TERRA: ("low", "medium", "high", "xhigh", "max", "ultra")}
 
 
 class Terra(chatgpt.ChatGPTProvider):

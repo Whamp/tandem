@@ -52,7 +52,7 @@ def score(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
     return actions, pairs, deferrals
 
 
-async def collect(model: str, effort: str, output: Path) -> None:
+async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, str] | None = None) -> None:
     """Make one subscription call per task. Never execute the returned actions."""
     with tempfile.TemporaryDirectory() as workdir, output.open("x") as log:
         terra = None
@@ -60,7 +60,9 @@ async def collect(model: str, effort: str, output: Path) -> None:
             if model == TERRA:
                 terra = Terra(TERRA, effort=effort, codex_bin=chatgpt.find_codex(), workdir=workdir)
                 await terra.warm()
-            for task, (prompt, _) in cases().items():
+            if prompts is None:
+                prompts = {name: p for name, (p, _) in cases().items()}
+            for task, prompt in prompts.items():
                 start = perf_counter()
                 answer = await plan(prompt, model=model, effort=effort, terra=terra)
                 row = dict(

@@ -1,0 +1,20 @@
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":1,"answer":"[\"Find in current thread\", \"current thread search\"]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":1,"answer":"[null,null]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":2,"answer":"[\"Find in current thread\", \"current thread search\"]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":2,"answer":"[\"Find in current thread\", \"current thread search\"]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":3,"answer":"[\"Find in current thread\",\"current thread search\"]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":3,"answer":"[null,null]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":4,"answer":"[\"Find in current thread\",\"current thread search\"]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":4,"answer":"[null, null]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":5,"answer":"[null,null]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":5,"answer":"[\"Find in current thread\", \"current thread search\"]","format":"original"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":1,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":1,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":2,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":2,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":3,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":3,"answer":"[\"Find in current thread\", {\"search_scope\":\"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":4,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":4,"answer":"[\"Find in current thread\", {\"search_scope\": \"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"medium","round":5,"answer":"[\"Find in current thread\", {\"search_scope\":\"thread\"}]","format":"properties"}
+{"task":"t3-find","model":"deepseek-v4.1-flash","effort":"low","round":5,"answer":"[\"Find in current thread\", {\"search_scope\":\"thread\"}]","format":"properties"}

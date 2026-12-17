@@ -12,7 +12,7 @@ from tandem.eval.desktop import DATA, score
 from tandem.eval.planner import DEEPSEEK, TERRA, Terra, plan
 
 
-@pytest.mark.parametrize("effort", ["low", "high", "max"])
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "max"])
 def test_go_requests_an_explicit_effort(monkeypatch, effort):
     async def post(self, url, *, headers, json):
         assert url == "https://opencode.ai/inference/go/openai/v1/chat/completions"
