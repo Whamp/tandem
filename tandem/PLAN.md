@@ -62,34 +62,44 @@ Keep real screenshots, private labels and text to type off hosted services.
       quantization, peak memory where measurable, and cost per correct pick.
 - [x] Replay multi-step plans, corrections, interruptions and blocked actions.
 - [x] Verify effects on independent app workflows, including selection changes.
-- [ ] Test whether the planner detects missing effects and recovers on new tasks.
+- [x] Separate selection from outcome verification. Continue the latter in milestone 2.
 
 **Proposed targets:** at most 2% wrong among accepted picks, at least 20 percentage
 points more steps handled overall than shortcuts and text matching at that error
 rate, and 95% of picks under 300 ms.
 **If not:** use shortcuts and text matching, or stop.
 
-## Milestone 2: does `pick` work in a dry run?
+## Milestone 2: can we verify each action before continuing?
 
-- [ ] Add the `pick` step, modelled on `point`.
-- [ ] Go back to the planner on low confidence, "none of these" or a timeout.
-- [ ] Test: a wrong or unsure pick never sends input, and a confident pick of Send or
-      Delete still asks for confirmation.
+[Live checks and model comparisons](MILESTONE-2.md). Keep the picker out
+of the planner. The first experiments use scripted expectations.
 
-**Pass:** those tests pass, and upstream's tests still pass.
+- [x] Require the expected change in the intended window before the next press.
+      Check wrong destinations, unchanged screens and ambiguous observations.
+- [x] Compare exact checks and hosted models on saved observations. Test whether
+      they wait for completion when a task is still running.
+- [ ] Have the planner specify the expected result before acting on new tasks.
+      Compare with scripted checks. Measure false confirmations, missed successes,
+      time to confirmation, and time to recover on a persistent client.
+- [ ] Test a fresh observation and replanning when evidence is missing.
+      Include manual corrections and changes of focus. Never repeat an action
+      just because its result is unknown.
 
 ## Milestone 3: is the whole thing better?
 
-- [ ] Run the same 10 multi-screen tasks with and without `pick`, several times each.
-- [ ] Compare planner calls, total time, success and wrong actions.
+- [ ] Compare stock Freefall and verified steps on the same 10 multi-screen
+      tasks, several times each. Measure planner calls, completion, elapsed time,
+      wrong actions and false confirmations.
+- [ ] Reconsider a dry-run picker only if target selection still limits success.
+      Keep the safety gate, executor, confirmations and stop control unchanged.
 
-**Pass:** at least 30% fewer planner calls, shorter total time, and no more wrong
-actions.
+**Target:** at least 30% fewer planner calls, shorter total time and no more
+wrong actions or false confirmations.
 
 ## Scope and open decisions
 
 | Decision | Recommendation |
 | --- | --- |
 | Desktop | Omarchy only. Start on `desktop`. |
-| Model and hosting | Hosted comparisons complete. No local deployment planned. |
-| Publishing | Stay local until milestone 1 passes. A GitHub fork of a public repository is public. |
+| Model and hosting | Use hosted models for offline comparisons. Defer local deployment. |
+| Publishing | Stay local until publication. A GitHub fork of a public repository is public. |

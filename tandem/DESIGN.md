@@ -5,7 +5,15 @@ on Omarchy on 2026-12-16. The [first study](MILESTONE-1.md), [follow-up](SELECTI
 [multi-step replays](REPLAYS.md) and [application workflows](APPS.md)
 leave the picker outside the planner. Keyboard execution is a separate problem.
 
-## The idea
+## Current experiment
+
+[Milestone 2](MILESTONE-2.md) tests the result of each action. Specify the
+expected change, act through Freefall, then read the same window again. Prefer
+exact evidence such as a new page number. Use a model experimentally to
+interpret wording when the item and freshness are already known. If evidence
+is missing or ambiguous, stop the sequence. Recovery is still under study.
+
+## Original picker proposal
 
 A large model plans the task and names each target in words. At each step Tandem
 looks for that target in the current app or desktop. If the match is uncertain,
