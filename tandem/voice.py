@@ -14,14 +14,17 @@ from contextlib import aclosing, suppress
 from pathlib import Path
 from time import perf_counter
 from typing import Any
+from uuid import uuid4
 
 from freefall.audio.sources import read_wav
 from freefall.audio.utterance import is_stop
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
+from tandem.desktop import assist
+from tandem.feedback import remember
 from tandem.eval.planner import DEEPSEEK, TERRA, Terra
 from tandem.eval.traces import recording
-from tandem.intent import REQUEST, STOP, app_names, interpret_request, navigation_plan, normalize_voice
+from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import destination, navigate
 from tandem.voice_status import voice_status
 
@@ -109,8 +112,8 @@ async def utterances(
             active.clear()
 
 
-def save_voice(data: dict[str, Any]) -> None:
-    with recording("voice", **data):
+def save_voice(voice_id: str, data: dict[str, Any]) -> None:
+    with recording("voice", trace_id=voice_id, **data):
         pass
 
 
@@ -121,11 +124,13 @@ class VoiceSession:
         self.terra = terra
         self.status = status
         self.names = app_names()
+        self.previous = ""
         self.stop = KillSwitch()
 
     async def handle(self, transcript: str, stt_ms: int, replay: bool) -> None:
         text = normalize_voice(transcript)
         start = perf_counter()
+        voice_id = uuid4().hex
         steps: list[dict[str, Any]] = []
         record: dict[str, Any] = dict(
             transcript=transcript,
@@ -136,8 +141,10 @@ class VoiceSession:
             pause_ms=PAUSE_MS,
             steps=steps,
             planner="local",
-            outcome="interrupted",
+            outcome="pending",
         )
+        with suppress(OSError):
+            remember(voice_id, record)
         try:
             actions = navigation_plan(text, self.names)
             request = REQUEST.fullmatch(text)
@@ -145,7 +152,9 @@ class VoiceSession:
             if not actions and self.planner and not ambiguous_email:
                 self.status("Planning…")
                 record.update(planner=self.planner, effort="low")
-                actions = await interpret_request(text, self.names, self.planner, self.terra)
+                message = await assist(record, self.names, self.terra, self.stop, self.status, self.previous)
+                self.status(message)
+                return
             record["plan"] = actions
             if not actions:
                 record["outcome"] = "unresolved"
@@ -163,13 +172,20 @@ class VoiceSession:
                 await navigate(destination(label), self.stop, self.live, step)
             record["outcome"] = "verified" if self.live else "dry-run"
             self.status(("Verified " if self.live else "Would open ") + " → ".join(actions))
+        except asyncio.CancelledError:
+            record["outcome"] = "interrupted"
+            raise
         except Exception as exc:
             record.update(outcome="failed", error=type(exc).__name__)
             self.status(f"Stopped this request. {exc}")
         finally:
             record["total_after_detection_ms"] = stt_ms + round((perf_counter() - start) * 1000)
             # The session can take the next command while rclone uploads this one.
-            asyncio.get_running_loop().run_in_executor(None, save_voice, record)
+            with suppress(OSError):
+                remember(voice_id, record)
+            if record["outcome"] != "ignored":
+                self.previous = transcript
+                asyncio.get_running_loop().run_in_executor(None, save_voice, voice_id, record)
 
     async def listen(
         self,
@@ -179,7 +195,18 @@ class VoiceSession:
         voiced: Callable[[bytes], bool],
         replay: bool,
     ) -> None:
-        pending: asyncio.Task[None] | None = None
+        # Keep hearing stop while one follow-up waits for fresh screen state.
+        requests: asyncio.Queue[tuple[str, int]] = asyncio.Queue(maxsize=1)
+
+        async def process() -> None:
+            while True:
+                words, duration = await requests.get()
+                try:
+                    await self.handle(words, duration, replay)
+                finally:
+                    requests.task_done()
+
+        worker = asyncio.create_task(process())
         try:
             async for pcm in utterances(chunks, voiced, self.status):
                 start = perf_counter()
@@ -191,23 +218,20 @@ class VoiceSession:
                 if text in STOP or is_stop(text):
                     self.stop.trigger("voice stop")
                     return
-                if not REQUEST.fullmatch(text) and not (
-                    self.planner and transcript.lower().startswith(("tandem", "hey tandem"))
-                ):
+                if not text or (not self.planner and not REQUEST.fullmatch(text)):
                     self.status("No command recognized")
                     continue
-                if pending and not pending.done():
+                if requests.full():
                     self.status("Still working. Please repeat that request.")
                     continue
-                pending = asyncio.create_task(self.handle(transcript, stt_ms, replay))
+                requests.put_nowait((transcript, stt_ms))
                 if replay:
-                    await pending
+                    await requests.join()
         finally:
             self.stop.trigger("listener closed")
-            if pending:
-                pending.cancel()
-                with suppress(asyncio.CancelledError):
-                    await pending
+            worker.cancel()
+            with suppress(asyncio.CancelledError):
+                await worker
 
 
 async def run_voice(args: argparse.Namespace) -> None:
@@ -252,7 +276,7 @@ async def run_voice(args: argparse.Namespace) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wav", type=Path, help="Replay 16 kHz WAV instead of using the default microphone")
-    parser.add_argument("--live", action="store_true", help="Allow guarded app and workspace switches")
+    parser.add_argument("--live", action="store_true", help="Allow guarded desktop actions")
     parser.add_argument(
         "--planner",
         choices=["local", "terra", "go"],

@@ -11,19 +11,52 @@ the outcome. It disappears when listening ends.
 Try these commands.
 
 - “Hey Tandem, open my browser.”
+- “Show me my tabs.”
+- “Which tab is active?”
 - “Open my calendar.”
 - “Show my messages.”
 - “Switch to the browser and then switch to T3 Code.”
 - “Go to workspace number three.”
 - “Open Google Mail.” You can also name Proton Mail or Outlook.
 
-The shortcut runs the local path with live navigation explicitly enabled.
-Anyone or anything the microphone hears could trigger a matching command.
-There is no speaker identification. Tandem checks the foreground window
-class or workspace twice. It cannot tell whether a web app finished loading,
-which account it shows, or what the page contains. It cannot send mail, type
-text or manage events. A second request while a step is pending gets a
-request to repeat. Stop interrupts pending work but cannot undo a switch.
+The desktop shortcut enables live actions. Known app and workspace switches
+run locally. Other speech goes to Terra at low effort with the previous
+request, app names, open window titles and accessible labels from the active
+window. This includes background speech while listening. Audio stays local.
+Anyone within earshot can issue a command. There is no speaker identification.
+
+The planner can answer in the indicator, ask for clarification, switch to
+an open window by title, launch a known app, or press a named control.
+[The desktop loop](desktop.py) reads the screen through Cua Driver after each
+step. After switching windows it asks the planner to finish the request.
+After pressing a control, it looks for the expected change in the title,
+labels or selection. A click alone does not count as success. Each request
+can take up to six planner turns. One follow-up can wait while a request runs.
+Stop interrupts pending work but cannot undo an action already sent.
+
+Screen reading depends on the app's accessibility support. If Cua Driver
+cannot identify the exact window, only window navigation and titles remain
+available. The planner has no shell, arbitrary keyboard input or pixel clicks.
+Freefall still checks each action. A request that needs confirmation stops.
+The planner is instructed to navigate and inspect. A misidentified button
+can still change app state.
+
+## Mark a failure
+
+Press **Super + Alt + X** to flag the last microphone request, even after
+turning listening off. The notification quotes the transcript. The terminal
+command `tandem flag "opened the wrong tab"` adds a note. The shortcut
+preserves Super + Alt + F for Full width.
+
+The last transcript and ID live in `$XDG_RUNTIME_DIR/tandem/last-request.json`
+until replaced or the login session ends. Replays never replace them.
+A separate `feedback-*.jsonl` record on the remote store links `data.voice_id` to
+the original voice trace ID. Speech classified as ambient has no voice trace.
+Flagging it saves its text in the feedback record. List today's flags with
+
+```sh
+rclone cat "my-remote:traces/$(date -u +%F)" --include 'feedback-*.jsonl' | jq '.data'
+```
 
 ## App names
 
@@ -52,12 +85,12 @@ none is active.
 ## Run and test
 
 Use the project Python 3.12 environment, Handy's cached Parakeet Unified
-English 0.6B Q8 model, `parec` on PipeWire, `hyprctl`, and Quickshell (`qs`).
+English 0.6B Q8 model, `parec` on PipeWire, `hyprctl`, Cua Driver (`cua-driver`), and Quickshell (`qs`).
 Handy supplies its speech detector at
 `/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf`.
 The desktop command is a link to [scripts/tandem](../scripts/tandem).
 It starts a transient systemd user service. The Hyprland binding runs
-`tandem toggle --live`. Without `--live` the command previews its plan.
+`tandem toggle --live --planner terra`. Without `--live` the command previews its plan.
 
 ```sh
 uv pip install --python .venv/bin/python -e '.[dev,tandem-voice]'
@@ -75,15 +108,13 @@ to interrupt. Tandem waits for 416 ms without detected speech. Pauses can split 
 request, and noise can delay it. The session loads the same GGUF file as
 Handy once via transcribe.cpp. It never pastes via the clipboard.
 
-The shortcut uses local matching only. With `scripts/tandem on --planner go`
-or `scripts/tandem on --planner terra`, unknown navigation requests and
-other utterances addressed to Tandem can send their transcript and app
-map to DeepSeek or Terra at low effort. Go uses Agent Vault. Neither receives
-microphone audio. The planner can return only listed destinations. It may
-misinterpret speech. Both commands default to dry run.
+Use `scripts/tandem on --planner go` for DeepSeek on OpenCode Go via
+Agent Vault, or `scripts/tandem on --planner terra` for Terra on the Codex
+subscription. Both use low effort. The command line defaults to dry run
+and local matching only. Add `--live` explicitly to act.
 
 [Trace collection](RECOVERY.md) includes attempted requests, source,
-transcript, plan, observations, outcome and timings. It excludes raw audio.
+transcript, planner prompts and replies, observations, outcome and timings. It excludes raw audio.
 Configure a remote destination via `TANDEM_TRACE_BUCKET`. Use `TANDEM_TRACE_BUCKET=''` with
 the foreground Python command for private tests. The systemd service reads
 the saved setting. Use `journalctl --user -u tandem-voice.service` for status.

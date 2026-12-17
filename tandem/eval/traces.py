@@ -52,13 +52,15 @@ def save_trace(bucket: str, record: dict[str, Any]) -> None:
 
 
 @contextmanager
-def recording(kind: str, **fields: Any) -> Generator[dict[str, Any]]:
+def recording(kind: str, *, trace_id: str | None = None, **fields: Any) -> Generator[dict[str, Any]]:
     """Keep interrupted calls too. Never make a completed press look retryable on a write error."""
     bucket = trace_bucket()
     if not bucket:
         yield fields
         return
-    record = dict(version=1, id=uuid4().hex, started_at=datetime.now(UTC).isoformat(), kind=kind, data=fields)
+    record = dict(
+        version=1, id=trace_id or uuid4().hex, started_at=datetime.now(UTC).isoformat(), kind=kind, data=fields
+    )
     try:
         yield fields
     except BaseException as exc:

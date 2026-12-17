@@ -12,6 +12,7 @@ from typing import Any
 from freefall.commands import Command, parse_line
 from freefall.config import Config
 from freefall.decide.local import LocalDecider
+from freefall.elements import parse_table
 from freefall.safety.killswitch import KillSwitch
 from freefall.server.dispatch import WireGate, WireSink
 from freefall.server.session import Session
@@ -32,16 +33,17 @@ class Destination:
     label: str
     window_class: str = ""
     launcher: tuple[str, ...] = ()
+    address: str = ""
 
     async def current(self) -> str:
-        if self.window_class:
-            return json.loads(await command("hyprctl", "-j", "activewindow")).get("class", "")
+        if self.window_class or self.address:
+            window = json.loads(await command("hyprctl", "-j", "activewindow"))
+            return window.get("address" if self.address else "class", "")
         return "Workspace " + str(json.loads(await command("hyprctl", "-j", "activeworkspace"))["id"])
 
     async def activate(self, stop: KillSwitch) -> None:
-        if not self.window_class:
-            selector = f'workspace = "{self.label.split()[-1]}"'
-        else:
+        address = self.address
+        if self.window_class:
             clients = json.loads(await command("hyprctl", "-j", "clients"))
             matches = [w["address"] for w in clients if w["class"] == self.window_class and w["mapped"]]
             if len(matches) > 1:
@@ -50,9 +52,13 @@ class Destination:
                 if not stop.stopped:
                     await command(*self.launcher)
                 return
-            if not re.fullmatch("0x[0-9a-fA-F]+", matches[0]):
+            address = matches[0]
+        if address:
+            if not re.fullmatch("0x[0-9a-fA-F]+", address):
                 raise RuntimeError("Invalid Hyprland address")
-            selector = f'window = "address:{matches[0]}"'
+            selector = f'window = "address:{address}"'
+        else:
+            selector = f'workspace = "{self.label.split()[-1]}"'
         if not stop.stopped:
             await command("hyprctl", "dispatch", f"hl.dsp.focus({{ {selector} }})")
 
@@ -75,17 +81,41 @@ def destination(label: str) -> Destination:
     return Destination(label)
 
 
+@dataclass(frozen=True)
+class Control:
+    address: str
+    pid: int
+    token: str
+    role: str
+    label: str
+
+    async def activate(self, stop: KillSwitch) -> None:
+        window = json.loads(await command("hyprctl", "-j", "activewindow"))
+        if window.get("address") != self.address or window.get("pid") != self.pid or stop.stopped:
+            raise RuntimeError("Focus changed before pressing the control")
+        result = await cua(
+            "run_steps", self.pid, self.address, steps=[dict(tool="click", args=dict(element_token=self.token))]
+        )
+        if result.get("ok") is not True:
+            raise RuntimeError("Could not press that control")
+
+
+async def cua(tool: str, pid: int, address: str, **kwargs: Any) -> dict[str, Any]:
+    args = dict(session="tandem-voice", pid=pid, window_id=int(address, 16), **kwargs)
+    return json.loads(await command("cua-driver", "call", tool, json.dumps(args)))
+
+
 class NavigationSession(Session):
     cmd_id = "c_000000000001"
 
 
 class NavigationClient:
-    """Expose one named action through Freefall's existing open command."""
+    """Send exactly one known destination or observed control through Freefall."""
 
-    def __init__(self, target: Destination, stop: KillSwitch, live: bool):
+    def __init__(self, target: Destination | Control, stop: KillSwitch, live: bool):
         self.target = target
         self.stop = stop
-        self.line = f'open "{target.label}"'
+        self.line = "press #1" if isinstance(target, Control) else f'open "{target.label}"'
         self.session = NavigationSession(Config(decider="local"), self)
         self.session.platform = "linux"
         self.session.modes.add("background")
@@ -100,17 +130,23 @@ class NavigationClient:
             (item,) = data["cmds"]
             if self.session.mode != "background" or self.stop.stopped or item["line"] != self.line:
                 raise RuntimeError("Navigation stopped")
+            if isinstance(self.target, Control) and item.get("element") != dict(table=self.session.id, n=1):
+                raise RuntimeError("Unexpected element")
             await self.target.activate(self.stop)
             self.session.resolve(item["cmd_id"], {"ok": True})
 
     async def dispatch(self) -> None:
         session = self.session
         frame = session.ring.push(Frame(b"", 1, 1, session.clock.now()))
-        cmd = parse_line(self.line)
+        table = None
+        if isinstance(self.target, Control):
+            button = dict(n=1, role=self.target.role, title=self.target.label, x=0, y=0, w=1, h=1)
+            table = parse_table(dict(table=session.id, frame_seq=frame.seq, frame=[1, 1], elements=[button]))
+        cmd = parse_line(self.line, elements=table)
         if not isinstance(cmd, Command):
             raise ValueError("Invalid navigation command")
         gate = WireGate(session, LocalDecider())
-        verdict = await gate.finalize(cmd, await gate.check(cmd, frame, context=self.line))
+        verdict = await gate.finalize(cmd, await gate.check(cmd, frame, context=self.target.label))
         if verdict.action != "allow":
             raise RuntimeError(verdict.reason)
         if session.mode == "dry-run":
@@ -125,7 +161,7 @@ class NavigationClient:
 
 async def navigate(target: Destination, stop: KillSwitch, live: bool, step: dict[str, Any]) -> None:
     """Require two consecutive observations of the requested foreground destination."""
-    expected = target.window_class or target.label
+    expected = target.address or target.window_class or target.label
     step.update(target=target.label, expected=expected, verified=False)
     if stop.stopped:
         raise RuntimeError("Stopped")

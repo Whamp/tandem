@@ -4,7 +4,6 @@ import json
 import re
 from pathlib import Path
 
-from tandem.eval.planner import Terra, plan
 from tandem.eval.traces import bucket_file
 
 WEB_APPS = ("Google Calendar", "Google Messages", "Gmail", "Proton Mail", "Microsoft Outlook")
@@ -60,19 +59,4 @@ def navigation_plan(text: str, names: dict[str, str]) -> list[str]:
         if not target:
             return []
         actions.append(target)
-    return actions
-
-
-async def interpret_request(text: str, names: dict[str, str], model: str, terra: Terra | None) -> list[str]:
-    prompt = (
-        "Interpret a spoken instruction to launch or focus apps or switch workspaces. "
-        "Return only a JSON array of the exact target values in order. Use [] for conversation, negation, "
-        "ambiguity, missing mappings or ANY other action, including requests to read or change content. "
-        "Do not guess the user's preferred email app.\n"
-        f"Names and targets: {json.dumps(names)}\nSpeech: {json.dumps(text)}"
-    )
-    answer = await plan(prompt, effort="low", model=model, terra=terra)
-    actions = json.loads(answer)
-    if not isinstance(actions, list) or any(x not in TARGETS for x in actions):
-        raise ValueError("Invalid navigation plan")
     return actions
