@@ -27,6 +27,8 @@ def linux_voice(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     ("words", "expected"),
     [
         ("Hey Tandem, open my calendar.", ["Google Calendar"]),
+        ("Hey Tandem, open my browser.", ["Browser"]),
+        ("Okay, Tandem. Open my browser.", ["Browser"]),
         ("Please switch to workspace 3 and then show my messages.", ["Workspace 3", "Google Messages"]),
         ("Could you switch to the browser please?", ["Browser"]),
         ("Don't open my calendar", []),
@@ -59,16 +61,26 @@ def test_continuous_audio_and_voice_stop(tmp_path: Path, monkeypatch: pytest.Mon
     async def chunks() -> AsyncIterator[bytes]:
         for _ in range(5):
             for _ in range(12):
-                yield b"\x00\x21" * 320
+                yield b"\x00\x21" * (voice.CHUNK // 2)
             for _ in range(30):
-                yield bytes(640)
+                yield bytes(voice.CHUNK)
 
     words = iter(["Open my calendar.", "That was fun.", "Switch to workspace 3.", "Stop listening."])
-    session = voice.VoiceSession(live=False, planner="", terra=None, notify=False)
+    feedback: list[str] = []
+    session = voice.VoiceSession(live=False, planner="", terra=None, status=feedback.append)
     with patch.object(omarchy.Destination, "activate") as activate:
-        asyncio.run(session.listen(chunks(), lambda _: next(words), replay=True))
+        asyncio.run(session.listen(chunks(), lambda _: next(words), voiced=lambda frame: any(frame), replay=True))
         activate.assert_not_awaited()
     assert session.stop.stopped
+    assert feedback == [
+        "Hearing speech",
+        "Would open Google Calendar",
+        "Hearing speech",
+        "No command recognized",
+        "Hearing speech",
+        "Would open Workspace 3",
+        "Hearing speech",
+    ]
     rows = [json.loads(p.read_text())["data"] for p in tmp_path.rglob("*.jsonl")]
     assert sorted(r["plan"] for r in rows) == [["Google Calendar"], ["Workspace 3"]]
     assert all(r["source"] == "wav" for r in rows)
@@ -84,18 +96,18 @@ def test_voice_stop_interrupts_pending_plan(stop: str) -> None:
             if i:
                 await asyncio.wait_for(started.wait(), 1)
             for _ in range(12):
-                yield b"\x00\x21" * 320
+                yield b"\x00\x21" * (voice.CHUNK // 2)
             for _ in range(30):
-                yield bytes(640)
+                yield bytes(voice.CHUNK)
 
     async def planning(*args: object) -> None:
         started.set()
         await asyncio.Event().wait()
 
-    session = voice.VoiceSession(live=True, planner="terra", terra=None, notify=False)
+    session = voice.VoiceSession(live=True, planner="terra", terra=None)
     words = iter(["Open my mystery app.", stop])
     with patch.object(voice, "interpret_request", planning), patch.object(voice, "navigate") as navigate:
-        asyncio.run(session.listen(chunks(), lambda _: next(words), replay=False))
+        asyncio.run(session.listen(chunks(), lambda _: next(words), voiced=lambda frame: any(frame), replay=False))
         navigate.assert_not_awaited()
         assert session.stop.stopped
 
@@ -135,3 +147,28 @@ def test_planner_cannot_introduce_destinations() -> None:
             asyncio.run(intent.interpret_request("show mail", {}, voice.DEEPSEEK, None))
         assert plan.await_args is not None
         assert plan.await_args.kwargs["effort"] == "low"
+
+
+def test_explicit_mail_names_override_ambiguous_speech(tmp_path: Path) -> None:
+    path = tmp_path / "apps.json"
+    path.write_text('{"my email":"Proton Mail","protonmail":"Proton Mail"}')
+    names = intent.app_names(path)
+    for phrase in ("my email", "proton mail", "protonmail"):
+        assert intent.navigation_plan("open " + phrase, names) == ["Proton Mail"]
+    for phrase in ("gmail", "g mail", "google mail"):
+        assert intent.navigation_plan("open " + phrase, names) == ["Gmail"]
+    assert intent.navigation_plan("open email", names) == []
+
+
+def test_room_noise_does_not_hold_command_open() -> None:
+    room = b"\x00\x02" * (voice.CHUNK // 2)
+    speech = b"\x00\x03" * (voice.CHUNK // 2)
+
+    async def stream() -> AsyncIterator[bytes]:
+        for chunk in [room] * 25 + [speech] * 4 + [room] * 5 + [speech] * 6 + [room] * voice.PAUSE_FRAMES:
+            yield chunk
+
+    async def collect() -> list[bytes]:
+        return [audio async for audio in voice.utterances(stream(), lambda frame: frame == speech, lambda _: None)]
+
+    assert asyncio.run(collect()) == [room * 8 + speech * 4 + room * 5 + speech * 6 + room * voice.PAUSE_FRAMES]

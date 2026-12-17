@@ -8,6 +8,7 @@ import signal
 import subprocess
 import tempfile
 from array import array
+from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import aclosing, suppress
 from pathlib import Path
@@ -16,17 +17,20 @@ from typing import Any
 
 from freefall.audio.sources import read_wav
 from freefall.audio.utterance import is_stop
-from freefall.audio.vad import EnergyVAD
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
 from tandem.eval.planner import DEEPSEEK, TERRA, Terra
 from tandem.eval.traces import recording
 from tandem.intent import REQUEST, STOP, app_names, interpret_request, navigation_plan, normalize_voice
 from tandem.omarchy import destination, navigate
+from tandem.voice_status import voice_status
 
 MODEL = "parakeet-unified-en-0.6b-Q8_0.gguf"
-CHUNK = 640  # 20 ms, 16 kHz mono signed 16-bit PCM
-PAUSE_MS = 420
+HANDY_VAD = Path("/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf")
+CHUNK = 1024  # One Silero frame, 512 signed 16-bit samples at 16 kHz.
+PAUSE_FRAMES = 13
+PAUSE_MS = 32 * PAUSE_FRAMES
+MAX_BYTES = 20 * 32000
 
 
 def parakeet_path() -> Path:
@@ -38,14 +42,15 @@ def parakeet_path() -> Path:
     return max(files, key=lambda p: p.stat().st_mtime)
 
 
-async def audio_chunks(wav: Path | None) -> AsyncGenerator[bytes, None]:
+async def audio_chunks(wav: Path | None, ready: Callable[[], None]) -> AsyncGenerator[bytes, None]:
     if wav:
         pcm, rate = read_wav(wav)
         if rate != 16000:
             raise ValueError("Expected a 16 kHz WAV")
+        ready()
         pcm += bytes(32000)
         for i in range(0, len(pcm), CHUNK):
-            yield pcm[i : i + CHUNK]
+            yield pcm[i : i + CHUNK].ljust(CHUNK, b"\0")
         return
     proc = await asyncio.create_subprocess_exec(
         "parec",
@@ -59,6 +64,9 @@ async def audio_chunks(wav: Path | None) -> AsyncGenerator[bytes, None]:
     )
     assert proc.stdout
     try:
+        first = await proc.stdout.readexactly(CHUNK)
+        ready()
+        yield first
         while True:
             yield await proc.stdout.readexactly(CHUNK)
     finally:
@@ -68,11 +76,37 @@ async def audio_chunks(wav: Path | None) -> AsyncGenerator[bytes, None]:
         await proc.communicate()
 
 
-def report(message: str, notify: bool) -> None:
-    print(message, flush=True)
-    if notify:
-        with suppress(OSError, subprocess.TimeoutExpired):
-            subprocess.run(["notify-send", "-a", "Tandem", "-t", "2400", "Tandem", message], check=False, timeout=3)
+def samples(pcm: bytes) -> array:
+    return array("f", (x / 32768 for x in array("h", pcm)))
+
+
+async def utterances(
+    chunks: AsyncIterator[bytes], voiced: Callable[[bytes], bool], status: Callable[[str], None]
+) -> AsyncIterator[bytes]:
+    """Keep the onset and wait for a speech pause, even when the room is loud."""
+    lead: deque[bytes] = deque(maxlen=10)
+    active = bytearray()
+    consecutive = quiet = 0
+    async for chunk in chunks:
+        speaking = voiced(chunk)
+        if not active:
+            lead.append(chunk)
+            consecutive = consecutive + 1 if speaking else 0
+            if consecutive >= 2:
+                active.extend(b"".join(lead))
+                lead.clear()
+                consecutive = quiet = 0
+                status("Hearing speech")
+            continue
+        if len(active) < MAX_BYTES:
+            active.extend(chunk)
+        quiet = 0 if speaking else quiet + 1
+        if quiet >= PAUSE_FRAMES:
+            if len(active) >= MAX_BYTES:
+                status("Request too long. Please repeat in a shorter phrase.")
+            else:
+                yield bytes(active)
+            active.clear()
 
 
 def save_voice(data: dict[str, Any]) -> None:
@@ -81,11 +115,11 @@ def save_voice(data: dict[str, Any]) -> None:
 
 
 class VoiceSession:
-    def __init__(self, *, live: bool, planner: str, terra: Terra | None, notify: bool):
+    def __init__(self, *, live: bool, planner: str, terra: Terra | None, status: Callable[[str], None] = print):
         self.live = live
         self.planner = planner
         self.terra = terra
-        self.notify = notify
+        self.status = status
         self.names = app_names()
         self.stop = KillSwitch()
 
@@ -106,64 +140,68 @@ class VoiceSession:
         )
         try:
             actions = navigation_plan(text, self.names)
-            if not actions and self.planner:
+            request = REQUEST.fullmatch(text)
+            ambiguous_email = request and request[1] in {"email", "e mail", "my email", "my e mail"} and not actions
+            if not actions and self.planner and not ambiguous_email:
+                self.status("Planning…")
                 record.update(planner=self.planner, effort="low")
                 actions = await interpret_request(text, self.names, self.planner, self.terra)
             record["plan"] = actions
             if not actions:
                 record["outcome"] = "unresolved"
-                if "email" in text and "email" not in self.names:
-                    report(
-                        "Which email app? Say “Open Google Mail”, “Open Proton Mail” or “Open Outlook”.", self.notify
-                    )
+                if ambiguous_email:
+                    self.status("Which app? Say “Open Google Mail” or “Open Proton Mail”.")
                 else:
-                    report("No matching destination. Try “Open my calendar”.", self.notify)
+                    self.status("No matching destination. Try “Open my calendar”.")
                 return
             for label in actions:
+                if self.live:
+                    self.status(f"Opening {label}…")
                 step: dict[str, Any] = {}
                 steps.append(step)
                 step["start_ms"] = round((perf_counter() - start) * 1000)
                 await navigate(destination(label), self.stop, self.live, step)
             record["outcome"] = "verified" if self.live else "dry-run"
-            report(("Verified " if self.live else "Would open ") + " → ".join(actions), self.notify)
+            self.status(("Verified " if self.live else "Would open ") + " → ".join(actions))
         except Exception as exc:
             record.update(outcome="failed", error=type(exc).__name__)
-            report(f"Stopped this request. {exc}", self.notify)
+            self.status(f"Stopped this request. {exc}")
         finally:
             record["total_after_detection_ms"] = stt_ms + round((perf_counter() - start) * 1000)
             # The session can take the next command while rclone uploads this one.
             asyncio.get_running_loop().run_in_executor(None, save_voice, record)
 
-    async def listen(self, chunks: AsyncIterator[bytes], transcribe: Callable[[bytes], str], *, replay: bool) -> None:
-        vad = EnergyVAD(hangover_ms=PAUSE_MS)
+    async def listen(
+        self,
+        chunks: AsyncIterator[bytes],
+        transcribe: Callable[[bytes], str],
+        *,
+        voiced: Callable[[bytes], bool],
+        replay: bool,
+    ) -> None:
         pending: asyncio.Task[None] | None = None
         try:
-            async for chunk in chunks:
-                for event in vad.feed(chunk, emit_speech=False):
-                    if event.kind != "end":
-                        continue
-                    if len(event.pcm) >= vad.max_utterance_s * 32000:
-                        report("Request too long. Please repeat in a shorter phrase.", self.notify)
-                        continue
-                    start = perf_counter()
-                    transcript = await asyncio.to_thread(transcribe, event.pcm)
-                    stt_ms = round((perf_counter() - start) * 1000)
-                    text = normalize_voice(transcript)
-                    if replay:
-                        print(json.dumps(dict(transcript=transcript, stt_ms=stt_ms)))
-                    if text in STOP or is_stop(text):
-                        self.stop.trigger("voice stop")
-                        return
-                    if not REQUEST.fullmatch(text) and not (
-                        self.planner and transcript.lower().startswith(("tandem", "hey tandem"))
-                    ):
-                        continue
-                    if pending and not pending.done():
-                        report("Still working. Please repeat that request.", self.notify)
-                        continue
-                    pending = asyncio.create_task(self.handle(transcript, stt_ms, replay))
-                    if replay:
-                        await pending
+            async for pcm in utterances(chunks, voiced, self.status):
+                start = perf_counter()
+                transcript = await asyncio.to_thread(transcribe, pcm)
+                stt_ms = round((perf_counter() - start) * 1000)
+                text = normalize_voice(transcript)
+                if replay:
+                    print(json.dumps(dict(transcript=transcript, stt_ms=stt_ms)))
+                if text in STOP or is_stop(text):
+                    self.stop.trigger("voice stop")
+                    return
+                if not REQUEST.fullmatch(text) and not (
+                    self.planner and transcript.lower().startswith(("tandem", "hey tandem"))
+                ):
+                    self.status("No command recognized")
+                    continue
+                if pending and not pending.done():
+                    self.status("Still working. Please repeat that request.")
+                    continue
+                pending = asyncio.create_task(self.handle(transcript, stt_ms, replay))
+                if replay:
+                    await pending
         finally:
             self.stop.trigger("listener closed")
             if pending:
@@ -177,28 +215,36 @@ async def run_voice(args: argparse.Namespace) -> None:
 
     with (
         tempfile.TemporaryDirectory() as work,
+        voice_status(work, enabled=args.notify, live=args.live) as status,
         transcribe_cpp.Model(parakeet_path()) as model,
         model.session() as speech,
+        transcribe_cpp.Model(HANDY_VAD, backend="cpu") as detector,
+        detector.vad_session(n_threads=1) as vad,
     ):
         terra = None
         if args.planner == "terra":
             terra = Terra(TERRA, effort="low", codex_bin=chatgpt.find_codex(), workdir=work)
         planner = {"local": "", "terra": TERRA, "go": DEEPSEEK}[args.planner]
-        session = VoiceSession(live=args.live, planner=planner, terra=terra, notify=args.notify)
+        session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status)
+
+        def voiced(pcm: bytes) -> bool:
+            return vad.stream_feed(samples(pcm)).probs[0] >= 0.5
 
         def transcribe(pcm: bytes) -> str:
-            samples = array("f", (x / 32768 for x in array("h", pcm)))
-            return speech.run(samples).text.strip()
+            return speech.run(samples(pcm)).text.strip()
 
         task = asyncio.current_task()
         assert task
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+
+        def ready() -> None:
+            status("Listening" if args.live else "Listening · dry run")
+
         try:
-            async with aclosing(audio_chunks(args.wav)) as chunks:
-                report("Listening" + (" · live" if args.live else " · dry run"), args.notify)
-                await session.listen(chunks, transcribe, replay=bool(args.wav))
+            async with aclosing(audio_chunks(args.wav, ready)) as chunks:
+                await session.listen(chunks, transcribe, voiced=voiced, replay=bool(args.wav))
         finally:
-            report("Listening off", args.notify)
+            print("Listening off", flush=True)
             if terra:
                 await chatgpt.close_all()
 
@@ -213,14 +259,21 @@ def main() -> None:
         default="local",
         help="Optional low-effort fallback for unresolved commands",
     )
-    parser.add_argument("--notify", action="store_true", help="Show desktop notifications")
+    parser.add_argument("--notify", action="store_true", help="Show the listening indicator")
     args = parser.parse_args()
     try:
         asyncio.run(run_voice(args))
     except (KeyboardInterrupt, asyncio.CancelledError):
         pass
     except Exception as exc:
-        report(f"Voice unavailable. {exc}", args.notify)
+        print(f"Voice unavailable. {exc}", flush=True)
+        if args.notify:
+            with suppress(OSError, subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["hyprctl", "notify", "3", "4000", "0", "Tandem could not start or keep listening"],
+                    timeout=3,
+                    check=False,
+                )
         raise SystemExit(1) from exc
 
 

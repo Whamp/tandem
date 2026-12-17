@@ -24,7 +24,7 @@ DEFAULTS = {
 }
 STOP = {"stop", "stop listening", "turn off tandem", "go to sleep"}
 REQUEST = re.compile(
-    r"(?:(?:can|could|would) you )?(?:please )?(?:open|show(?: me)?|switch to|go to|bring up|focus|launch|take me to|pull up) (?:my |the )?(.+?)(?: please)?$"
+    r"(?:(?:can|could|would) you )?(?:please )?(?:open|show(?: me)?|switch to|go to|bring up|focus|launch|take me to|pull up) (.+?)(?: please)?$"
 )
 
 
@@ -45,7 +45,7 @@ def app_names(path: Path | None = None) -> dict[str, str]:
 def normalize_voice(text: str) -> str:
     text = re.sub(r"[^a-z0-9']+", " ", text.lower()).strip()
     text = text.replace("workspace number ", "workspace ")
-    return text.removeprefix("hey tandem ").removeprefix("tandem ")
+    return re.sub(r"^(?:(?:hey|okay|ok) )?tandem ", "", text)
 
 
 def navigation_plan(text: str, names: dict[str, str]) -> list[str]:
@@ -53,9 +53,13 @@ def navigation_plan(text: str, names: dict[str, str]) -> list[str]:
     actions = []
     for part in re.split(" (?:and then|then|and) ", text):
         request = REQUEST.fullmatch(part)
-        if not request or request[1] not in names:
+        if not request:
             return []
-        actions.append(names[request[1]])
+        name = request[1]
+        target = names.get(name) or names.get(re.sub(r"^(my|the) ", "", name))
+        if not target:
+            return []
+        actions.append(target)
     return actions
 
 

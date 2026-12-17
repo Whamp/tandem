@@ -1,12 +1,16 @@
 # Hands-free navigation on Omarchy
 
-Press **Super + Alt + V** once on desktop and wait for “Listening · live”.
+Press **Super + Alt + V** once on desktop and wait for **Tandem | Listening** at the top of the screen.
 Speak without holding a key or saying a wake word. Pause between requests.
 Press the same shortcut again or say **“Stop listening”**. The listener stays
 off across login. Handy's dictation shortcuts still work separately.
+The indicator appears even in Do Not Disturb. It changes from “Starting”
+to “Listening” on the first audio frame, then shows “Hearing speech” and
+the outcome. It disappears when listening ends.
 
 Try these commands.
 
+- “Hey Tandem, open my browser.”
 - “Open my calendar.”
 - “Show my messages.”
 - “Switch to the browser and then switch to T3 Code.”
@@ -24,15 +28,19 @@ request to repeat. Stop interrupts pending work but cannot undo a switch.
 ## App names
 
 Edit `~/.config/tandem/apps.json` and restart listening to change spoken
-names. This example chooses Gmail. Leave out the email line to ask for an
-explicit app name instead.
+names. Desktop uses the following aliases. An exact phrase takes
+priority over an alias without “my” or “the”. If Parakeet drops the G from
+“Gmail” and hears “open email”, Tandem asks which app. “Open my email”
+selects Proton Mail. “Open Gmail” and “Open Google Mail” select Gmail.
 
 ```json
 {
   "calendar": "Google Calendar",
   "schedule": "Google Calendar",
   "messages": "Google Messages",
-  "email": "Gmail"
+  "my email": "Proton Mail",
+  "my e mail": "Proton Mail",
+  "protonmail": "Proton Mail"
 }
 ```
 
@@ -44,7 +52,9 @@ none is active.
 ## Run and test
 
 Use the project Python 3.12 environment, Handy's cached Parakeet Unified
-English 0.6B Q8 model, `parec` on PipeWire, `hyprctl`, and `notify-send`.
+English 0.6B Q8 model, `parec` on PipeWire, `hyprctl`, and Quickshell (`qs`).
+Handy supplies its speech detector at
+`/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf`.
 The desktop command is a link to [scripts/tandem](../scripts/tandem).
 It starts a transient systemd user service. The Hyprland binding runs
 `tandem toggle --live`. Without `--live` the command previews its plan.
@@ -61,7 +71,7 @@ TANDEM_TRACE_BUCKET='' .venv/bin/python -m tandem.voice --wav example-16khz.wav
 WAV replay uses 16-bit PCM, detects each pause, and waits for each request
 to finish before processing the next one. With the microphone, capture
 continues during planning and verification. Use “stop listening” or the toggle
-to interrupt. Silence detection normally adds 420 ms. Pauses can split one
+to interrupt. Tandem waits for 416 ms without detected speech. Pauses can split one
 request, and noise can delay it. The session loads the same GGUF file as
 Handy once via transcribe.cpp. It never pastes via the clipboard.
 
@@ -78,7 +88,17 @@ Configure a remote destination via `TANDEM_TRACE_BUCKET`. Use `TANDEM_TRACE_BUCK
 the foreground Python command for private tests. The systemd service reads
 the saved setting. Use `journalctl --user -u tandem-voice.service` for status.
 
-## December 17 desktop check
+## Desktop feedback and detection fix
+
+The original detector could treat room noise as speech for the entire
+session. Handy’s Silero detector now locates speech boundaries. Parakeet
+still does all transcription. An isolated PipeWire replay with added noise
+verified “Hey Tandem, open my browser” against the actual Chromium window
+and shut down on “stop listening”. The intervening “T3 Code” was transcribed
+as “T3 cone” and produced no action. The original microphone sessions did
+not save audio, so the reason for a specific missed phrase remains uncertain.
+
+## December 17 desktop check before the detection fix
 
 Synthesized speech through a temporary PipeWire input opened or focused
 Google Calendar, Google Messages and T3 Code, then stopped listening. With
@@ -98,8 +118,8 @@ non-actions and one stop phrase. The detector and Parakeet processed 96
 clips. The local matcher returned the expected destinations on 47 of 64
 navigation requests. The other 17 produced no destination. All 24
 non-actions stayed idle and 7 of 8 stop phrases were recognized. One noisy
-“stop listening” became “stop loosening”. Use the shortcut if the off
-notification does not appear.
+“stop listening” became “stop loosening”. Use the shortcut if the
+indicator stays visible.
 
 “Gmail” often became “email”, and “three” sometimes became “free”. We added
 support for “Google Mail” and “workspace number” followed by digits or
