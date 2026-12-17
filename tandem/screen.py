@@ -20,10 +20,10 @@ async def active_window():
     return window
 
 
-async def screenshot(window, *, pointer=False):
+async def screenshot(window, *, pointer=False, max_dim=1280):
     x, y = window["at"]
     w, h = window["size"]
-    scale = min(1, 1280 / max(w, h))
+    scale = min(1, max_dim / max(w, h))
     data = await command_bytes(
         "grim",
         *(["-c"] if pointer else []),

@@ -20,12 +20,15 @@ from freefall.audio.sources import read_wav
 from freefall.audio.utterance import is_stop
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
+from tandem.continuous import ContinuousLoop
 from tandem.decisions import DecisionService
-from tandem.desktop import assist
+from tandem.desktop import GoPlanner, assist
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
 from tandem.screen import preload_controls
+from tandem.speech import BatchTranscriberAdapter, ParakeetStreamTranscriber, StreamingTranscriber, speech_events
+from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
@@ -123,11 +126,18 @@ def save_voice(voice_id: str, data: dict[str, Any]) -> None:
 
 class VoiceSession:
     def __init__(
-        self, *, live: bool, planner: str, terra: chatgpt.ChatGPTProvider | None, status: Callable[[str], None] = print
+        self,
+        *,
+        live: bool,
+        planner: str,
+        terra: chatgpt.ChatGPTProvider | None,
+        status: Callable[[str], None] = print,
+        loop_planner: LoopPlanner | None = None,
     ):
         self.live = live
         self.planner = planner
         self.terra = terra
+        self.loop_planner = loop_planner
         self.status = status
         self.names = app_names()
         self.service = DecisionService(proxied=planner == DEEPSEEK)
@@ -138,6 +148,7 @@ class VoiceSession:
         self.stop = KillSwitch()
         self.teacher: Teacher | None = None
         self.t3 = T3Code()
+        self.continuous: ContinuousLoop | None = None
 
     async def handle(self, transcript: str, stt_ms: int, replay: bool) -> None:
         text = normalize_voice(transcript)
@@ -326,14 +337,145 @@ class VoiceSession:
             with suppress(asyncio.CancelledError):
                 await worker
 
+    async def listen_continuous(
+        self,
+        chunks: AsyncIterator[bytes],
+        transcriber: StreamingTranscriber,
+        *,
+        voiced: Callable[[bytes], bool],
+        replay: bool,
+    ) -> None:
+        """Run the unified continuous perception and execution loop over streaming speech."""
+        assert self.loop_planner is not None
+        teacher = self.teacher
+
+        def on_addressed(voice_id: str, record: dict[str, Any]) -> None:
+            if teacher:
+                teacher.begin_request(voice_id)
+            with suppress(OSError):
+                remember(voice_id, record)
+
+        def on_trace(voice_id: str, record: dict[str, Any]) -> None:
+            if record.get("outcome") == "ignored" and teacher:
+                teacher.ignored_speech = dict(t=perf_counter(), kind="ignored_speech", text=record["transcript"])
+            if record.get("outcome") != "ignored":
+                with suppress(OSError):
+                    remember(voice_id, record)
+                if teacher and not teacher.task and not self.stop.stopped:
+                    teacher.tail = asyncio.create_task(teacher.after_request())
+                self.previous = str(record.get("transcript", ""))
+                asyncio.get_running_loop().run_in_executor(None, save_voice, voice_id, record)
+
+        loop = ContinuousLoop(
+            planner=self.loop_planner,
+            names=self.names,
+            live=self.live,
+            drive=self.drive,
+            stop=self.stop,
+            status=self.status,
+            service=self.service,
+            t3_client=self.t3,
+            observe=teacher.observe if teacher else None,
+            on_trace=on_trace,
+            on_addressed=on_addressed,
+        )
+        self.continuous = loop
+        onset_gen = 0
+        running_loop = asyncio.get_running_loop()
+
+        def interrupt_for_teacher() -> None:
+            self.stop.trigger("user demonstration")
+            running_loop.create_task(loop.interrupt(reason="user demonstration"))
+            self.stop = KillSwitch()
+            loop.stop = self.stop
+            loop._bridge.stop = self.stop
+
+        def hearing(message: str) -> None:
+            nonlocal onset_gen
+            if teacher:
+                onset_gen = teacher.generation
+                if teacher.task:
+                    return
+            self.status(message)
+
+        if teacher:
+            teacher.interrupt = interrupt_for_teacher
+
+        await loop.start()
+        try:
+            async for event in speech_events(chunks, transcriber, voiced=voiced, status=hearing):
+                if event.kind == "onset":
+                    await loop.on_speech_onset()
+                    continue
+                if event.kind == "stop":
+                    if replay:
+                        print(json.dumps(dict(transcript=event.text, stt_ms=event.stt_ms, kind="stop")))
+                    self.stop.trigger("voice stop")
+                    await loop.interrupt(reason="voice stop")
+                    return
+                if event.kind == "partial":
+                    continue
+                # Finalized utterance.
+                if teacher and teacher.generation != onset_gen:
+                    continue
+                transcript = event.text
+                text = normalize_voice(transcript)
+                if replay:
+                    print(json.dumps(dict(transcript=transcript, stt_ms=event.stt_ms)))
+                if teacher and teacher.task:
+                    if text in {"finish demonstration", "discard demonstration"}:
+                        teacher.toggle(discard=text.startswith("discard"))
+                    elif text:
+                        teacher.events.append(dict(t=perf_counter(), kind="narration", text=transcript))
+                    continue
+                if teacher and (text == "let me show you" or text.startswith("let me show you ")):
+                    teacher.toggle(transcript)
+                    continue
+                if not text:
+                    continue
+                # Fast local app/workspace switching while keeping the continuous loop's memory in sync.
+                actions = navigation_plan(text, self.names)
+                if actions:
+                    if loop.active:
+                        await loop.interrupt(reason="local navigation")
+                    await self.handle(transcript, event.stt_ms, replay)
+                    summary = ("Opened " if self.live else "Would open ") + " -> ".join(actions)
+                    loop.note_external_action(transcript, summary)
+                    continue
+                await loop.submit_speech(transcript, stt_ms=event.stt_ms, replay=replay, wait=replay)
+        finally:
+            self.stop.trigger("listener closed")
+            await loop.stop_all()
+            self.continuous = None
+
 
 async def run_voice(args: argparse.Namespace) -> None:
     with tempfile.TemporaryDirectory() as work, voice_status(work, enabled=args.notify, live=args.live) as status:
         terra = None
+        loop_planner: LoopPlanner | None = None
+        use_continuous = args.planner != "local" and not getattr(args, "legacy_loop", False)
         if args.planner == "terra":
-            terra = chatgpt.ChatGPTProvider(TERRA, effort="low", codex_bin=chatgpt.find_codex(), workdir=work)
+            if use_continuous:
+                tier = (
+                    None
+                    if getattr(args, "service_tier", "fast") == "default"
+                    else getattr(args, "service_tier", "fast")
+                )
+                loop_planner = PersistentTerraSession(
+                    TERRA,
+                    effort=getattr(args, "effort", "low"),
+                    service_tier=tier,
+                    codex_bin=chatgpt.find_codex(),
+                    workdir=work,
+                )
+            else:
+                terra = chatgpt.ChatGPTProvider(
+                    TERRA, effort=getattr(args, "effort", "low"), codex_bin=chatgpt.find_codex(), workdir=work
+                )
+        elif args.planner == "go" and use_continuous:
+            loop_planner = StatelessStreamPlanner(GoPlanner())
         planner = {"local": "", "terra": TERRA, "go": DEEPSEEK}[args.planner]
-        session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status)
+        session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status, loop_planner=loop_planner)
 
         task = asyncio.current_task()
         assert task
@@ -350,7 +492,8 @@ async def run_voice(args: argparse.Namespace) -> None:
                 consent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 consent.touch()
 
-        warm = asyncio.create_task(terra.warm()) if terra else None
+        warm_target = loop_planner or terra
+        warm = asyncio.create_task(warm_target.warm()) if warm_target else None
         try:
             if planner:
                 await session.service.start()
@@ -389,13 +532,31 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
             session.status("Listening" if session.live else "Listening · dry run")
 
         async with aclosing(audio_chunks(wav, ready)) as chunks:
-            await session.listen(
-                chunks,
-                transcribe,
-                voiced=voiced,
-                replay=bool(wav),
-                preload=bool(session.live and session.planner and not wav),
-            )
+            if session.loop_planner is not None:
+                if model.capabilities.supports_streaming:
+                    opts = transcribe_cpp.ParakeetBufferedStreamOptions(chunk_ms=160, right_ms=80)
+                    with speech.stream(family=opts) as stream:
+                        await session.listen_continuous(
+                            chunks,
+                            ParakeetStreamTranscriber(stream),
+                            voiced=voiced,
+                            replay=bool(wav),
+                        )
+                else:
+                    await session.listen_continuous(
+                        chunks,
+                        BatchTranscriberAdapter(transcribe),
+                        voiced=voiced,
+                        replay=bool(wav),
+                    )
+            else:
+                await session.listen(
+                    chunks,
+                    transcribe,
+                    voiced=voiced,
+                    replay=bool(wav),
+                    preload=bool(session.live and session.planner and not wav),
+                )
 
 
 def main() -> None:
@@ -406,7 +567,22 @@ def main() -> None:
         "--planner",
         choices=["local", "terra", "go"],
         default="local",
-        help="Optional low-effort fallback for unresolved commands",
+        help="Optional planner for unresolved commands",
+    )
+    parser.add_argument(
+        "--effort",
+        default="low",
+        help="Planner reasoning effort (default: low)",
+    )
+    parser.add_argument(
+        "--service-tier",
+        default="fast",
+        help="Codex service tier for Terra (default: fast; use 'default' for standard)",
+    )
+    parser.add_argument(
+        "--legacy-loop",
+        action="store_true",
+        help="Use the earlier turn-based Freefall Brain loop instead of the continuous loop",
     )
     parser.add_argument(
         "--ask-drive", action="store_true", help="Ask to enable foreground keyboard and pointer control"

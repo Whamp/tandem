@@ -1,0 +1,200 @@
+"""Streaming local speech perception using Silero VAD and Parakeet.
+
+Feeds audio chunks incrementally into Parakeet during speech so partial
+transcripts arrive every ~320 ms, stop commands fire mid-utterance without
+waiting for silence, and finalization only decodes the trailing tail.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from array import array
+from collections import deque
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Literal, Protocol
+
+from freefall.audio.utterance import is_stop
+from tandem.intent import STOP, normalize_voice
+
+CHUNK_BYTES = 1024  # 512 signed 16-bit samples = 32 ms at 16 kHz.
+DEFAULT_PAUSE_FRAMES = 9  # 288 ms pause before finalizing an utterance.
+DEFAULT_FEED_FRAMES = 10  # 320 ms incremental Parakeet stream feed cadence.
+MAX_UTTERANCE_BYTES = 20 * 32000
+
+
+def pcm16_to_float(pcm: bytes) -> array[float]:
+    """Convert 16-bit signed little-endian PCM bytes to normalized float32 samples."""
+    return array("f", (sample / 32768.0 for sample in array("h", pcm)))
+
+
+def is_stop_transcript(text: str) -> bool:
+    """Return True if a transcript asks Tandem to stop listening or acting."""
+    normalized = normalize_voice(text)
+    return bool(normalized) and (normalized in STOP or is_stop(normalized))
+
+
+@dataclass(frozen=True)
+class SpeechEvent:
+    """One incremental or completed speech observation."""
+
+    kind: Literal["onset", "partial", "final", "stop"]
+    text: str
+    stt_ms: int
+    utterance_id: int
+
+
+class StreamingTranscriber(Protocol):
+    """Minimal seam for incremental speech-to-text backends."""
+
+    def feed(self, pcm: bytes) -> str:
+        """Feed newly captured PCM16 audio and return the current full transcript."""
+        ...
+
+    def finalize(self, tail: bytes = b"") -> str:
+        """Flush any remaining audio, return the final transcript, and reset."""
+        ...
+
+    def reset(self) -> None:
+        """Discard in-flight utterance state without finalizing."""
+        ...
+
+
+class _StreamTextLike(Protocol):
+    full: str
+
+
+class _ParakeetStreamLike(Protocol):
+    def feed(self, pcm: array[float]) -> object: ...
+    def finalize(self) -> object: ...
+    def reset(self) -> None: ...
+    def text(self) -> _StreamTextLike: ...
+
+
+class ParakeetStreamTranscriber:
+    """Wraps a transcribe_cpp Parakeet buffered stream for low-latency partials."""
+
+    def __init__(self, stream: _ParakeetStreamLike) -> None:
+        self._stream = stream
+
+    def feed(self, pcm: bytes) -> str:
+        if pcm:
+            self._stream.feed(pcm16_to_float(pcm))
+        return str(self._stream.text().full).strip()
+
+    def finalize(self, tail: bytes = b"") -> str:
+        try:
+            if tail:
+                self._stream.feed(pcm16_to_float(tail))
+            self._stream.finalize()
+            return str(self._stream.text().full).strip()
+        finally:
+            self._stream.reset()
+
+    def reset(self) -> None:
+        self._stream.reset()
+
+
+class BatchTranscriberAdapter:
+    """Adapts a plain batch `transcribe(pcm) -> str` callable to StreamingTranscriber."""
+
+    def __init__(self, transcribe: Callable[[bytes], str]) -> None:
+        self._transcribe = transcribe
+        self._buf = bytearray()
+
+    def feed(self, pcm: bytes) -> str:
+        self._buf.extend(pcm)
+        return ""
+
+    def finalize(self, tail: bytes = b"") -> str:
+        if tail:
+            self._buf.extend(tail)
+        pcm = bytes(self._buf)
+        self._buf.clear()
+        return self._transcribe(pcm).strip() if pcm else ""
+
+    def reset(self) -> None:
+        self._buf.clear()
+
+
+async def speech_events(
+    chunks: AsyncIterator[bytes],
+    transcriber: StreamingTranscriber,
+    *,
+    voiced: Callable[[bytes], bool],
+    status: Callable[[str], None] = lambda _: None,
+    pause_frames: int = DEFAULT_PAUSE_FRAMES,
+    feed_frames: int = DEFAULT_FEED_FRAMES,
+) -> AsyncIterator[SpeechEvent]:
+    """Yield onset, live partial, final, and immediate stop events from raw PCM chunks."""
+    lead: deque[bytes] = deque(maxlen=10)
+    pending = bytearray()
+    total_bytes = 0
+    active = False
+    consecutive = 0
+    quiet = 0
+    utterance_id = 0
+    last_partial = ""
+    feed_bytes = max(CHUNK_BYTES, feed_frames * CHUNK_BYTES)
+
+    async for chunk in chunks:
+        speaking = voiced(chunk)
+        if not active:
+            lead.append(chunk)
+            consecutive = consecutive + 1 if speaking else 0
+            if consecutive >= 2:
+                active = True
+                utterance_id += 1
+                last_partial = ""
+                pending.clear()
+                initial = b"".join(lead)
+                lead.clear()
+                pending.extend(initial)
+                total_bytes = len(initial)
+                consecutive = 0
+                quiet = 0
+                status("Hearing speech")
+                yield SpeechEvent("onset", "", 0, utterance_id)
+            continue
+
+        if total_bytes < MAX_UTTERANCE_BYTES:
+            pending.extend(chunk)
+            total_bytes += len(chunk)
+        quiet = 0 if speaking else quiet + 1
+
+        if len(pending) >= feed_bytes and quiet < pause_frames:
+            slice_bytes = bytes(pending)
+            pending.clear()
+            t0 = perf_counter()
+            partial = await asyncio.to_thread(transcriber.feed, slice_bytes)
+            stt_ms = round((perf_counter() - t0) * 1000)
+            if partial and partial != last_partial:
+                last_partial = partial
+                if is_stop_transcript(partial):
+                    await asyncio.to_thread(transcriber.reset)
+                    active = False
+                    pending.clear()
+                    total_bytes = 0
+                    yield SpeechEvent("stop", partial, stt_ms, utterance_id)
+                    return
+                yield SpeechEvent("partial", partial, stt_ms, utterance_id)
+
+        if quiet >= pause_frames:
+            tail = bytes(pending)
+            pending.clear()
+            active = False
+            overflowed = total_bytes >= MAX_UTTERANCE_BYTES
+            total_bytes = 0
+            if overflowed:
+                await asyncio.to_thread(transcriber.reset)
+                status("Request too long. Please repeat in a shorter phrase.")
+                continue
+            t0 = perf_counter()
+            final_text = await asyncio.to_thread(transcriber.finalize, tail)
+            stt_ms = round((perf_counter() - t0) * 1000)
+            if is_stop_transcript(final_text):
+                yield SpeechEvent("stop", final_text, stt_ms, utterance_id)
+                return
+            if final_text:
+                yield SpeechEvent("final", final_text, stt_ms, utterance_id)

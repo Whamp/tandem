@@ -1,0 +1,904 @@
+"""Offline tests for the continuous perception, streaming speech, and cached planner loop."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+from collections.abc import AsyncIterator
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from brain_host import as_brain_host
+from PIL import Image
+
+from freefall.providers import chatgpt
+from freefall.providers.base import ProviderError
+from freefall.providers.fake import FakeProvider
+from freefall.safety.killswitch import KillSwitch
+from freefall.server.session import Session
+from freefall.config import Config
+from freefall.types import Frame
+from tandem import continuous, perception, screen, speech, stream_planner, voice
+from tandem.decisions import DecisionService
+from tandem.t3 import T3Code
+
+WINDOW = {
+    "pid": 42,
+    "address": "0x12",
+    "title": "Google Calendar - Day",
+    "at": [100, 100],
+    "size": [1024, 640],
+    "class": "calendar",
+}
+
+
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    as_brain_host(monkeypatch, "linux")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setenv("TANDEM_TRACE_BUCKET", "")
+    apps = tmp_path / ".local/share/applications"
+    apps.mkdir(parents=True, exist_ok=True)
+    (apps / "Google Calendar.desktop").write_text("[Desktop Entry]\nStartupWMClass=calendar\n")
+    monkeypatch.setattr(
+        asyncio, "create_subprocess_exec", AsyncMock(side_effect=AssertionError("Unexpected subprocess"))
+    )
+
+
+def make_jpeg(color: str = "white", size: tuple[int, int] = (320, 200)) -> tuple[bytes, tuple[int, int]]:
+    buf = io.BytesIO()
+    Image.new("RGB", size, color).save(buf, "JPEG")
+    return buf.getvalue(), size
+
+
+def make_button(label: str, *, x: int = 140, password: bool = False, focused: bool = False) -> dict[str, Any]:
+    return {
+        "role": "button",
+        "label": label,
+        "element_token": f"tok:{label}",
+        "actions": ["press"],
+        "frame": {"x": x, "y": 120, "w": 100, "h": 36},
+        "is_password": password,
+        "focused": focused,
+    }
+
+
+class FakeCodexTransport(chatgpt.Transport):
+    """In-memory JSON-RPC transport mimicking codex app-server for PersistentTerraSession tests."""
+
+    def __init__(self, turn_scripts: list[list[dict[str, Any]]]) -> None:
+        self.turn_scripts = list(turn_scripts)
+        self.sent: list[dict[str, Any]] = []
+        self._incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self._thread_seq = 0
+        self._turn_seq = 0
+
+    async def start(self) -> None:
+        return None
+
+    async def send(self, msg: dict[str, Any]) -> None:
+        self.sent.append(msg)
+        method = msg.get("method")
+        rid = msg.get("id")
+        if method == "initialize":
+            await self._incoming.put({"id": rid, "result": {"serverInfo": {"name": "fake-codex"}}})
+        elif method == "account/read":
+            await self._incoming.put({"id": rid, "result": {"account": {"type": "chatgpt"}}})
+        elif method == "mcpServerStatus/list":
+            await self._incoming.put({"id": rid, "result": {"data": []}})
+        elif method == "thread/start":
+            self._thread_seq += 1
+            await self._incoming.put({"id": rid, "result": {"thread": {"id": f"thr_{self._thread_seq}"}}})
+        elif method == "turn/start":
+            self._turn_seq += 1
+            tid = msg["params"]["threadId"]
+            turn_id = f"turn_{self._turn_seq}"
+            await self._incoming.put({"id": rid, "result": {"turn": {"id": turn_id}}})
+            script = self.turn_scripts.pop(0) if self.turn_scripts else []
+            for event in script:
+                patched = dict(event)
+                params = dict(patched.get("params") or {})
+                params.setdefault("threadId", tid)
+                patched["params"] = params
+                await self._incoming.put(patched)
+        elif method == "turn/interrupt":
+            await self._incoming.put({"id": rid, "result": {}})
+
+    async def recv(self) -> dict[str, Any] | None:
+        return await self._incoming.get()
+
+    async def close(self) -> None:
+        await self._incoming.put(None)
+
+
+class ScriptedLoopPlanner:
+    """Offline LoopPlanner that records every turn's prompt/frame and yields scripted lines."""
+
+    name = "scripted-terra"
+    supports_images = True
+
+    def __init__(self, turns: list[list[str]], *, delay_s: float = 0.0) -> None:
+        self.turns = list(turns)
+        self.delay_s = delay_s
+        self.calls: list[dict[str, Any]] = []
+        self.interrupted = 0
+        self._last_jpeg: bytes | None = None
+        self._turn_count = 0
+        self.last_metrics = stream_planner.TurnMetrics()
+
+    @property
+    def has_thread(self) -> bool:
+        return self._turn_count > 0
+
+    async def warm(self) -> None:
+        return None
+
+    async def interrupt(self) -> None:
+        self.interrupted += 1
+
+    def reset(self) -> None:
+        self._turn_count = 0
+        self._last_jpeg = None
+
+    async def stream_turn(
+        self,
+        text: str,
+        *,
+        system_prompt: str,
+        frame: Frame | None = None,
+    ) -> AsyncIterator[str]:
+        sent_image = bool(
+            frame is not None and frame.jpeg and not frame.meta.get("password") and frame.jpeg != self._last_jpeg
+        )
+        if sent_image and frame is not None:
+            self._last_jpeg = frame.jpeg
+        self.calls.append({"text": text, "system_prompt": system_prompt, "frame": frame, "sent_image": sent_image})
+        lines = self.turns.pop(0) if self.turns else ["noop"]
+        self._turn_count += 1
+        self.last_metrics = stream_planner.TurnMetrics(
+            first_token_ms=10,
+            first_line_ms=15,
+            turn_ms=20,
+            cached_tokens=9000 if self._turn_count > 1 else 0,
+            input_tokens=9700,
+            sent_image=sent_image,
+            thread_turns=self._turn_count,
+        )
+        for line in lines:
+            if self.delay_s:
+                await asyncio.sleep(self.delay_s)
+            yield line
+
+
+# ---------------------------------------------------------------------------
+# 1. ScreenWatcher (tandem/perception.py)
+# ---------------------------------------------------------------------------
+
+
+def test_screen_watcher_deduplicates_frames_and_does_not_block_on_slow_cua() -> None:
+    async def run() -> None:
+        session = Session(Config(decider="local"))
+        ax_gate = asyncio.Event()
+        frames = [make_jpeg("white"), make_jpeg("white"), make_jpeg("blue")]
+        idx = 0
+
+        async def fake_shot(win: dict[str, Any], **kwargs: Any) -> tuple[bytes, tuple[int, int]]:
+            nonlocal idx
+            res = frames[min(idx, len(frames) - 1)]
+            idx += 1
+            return res
+
+        async def slow_ax(win: dict[str, Any]) -> list[dict[str, Any]]:
+            await ax_gate.wait()
+            return [make_button("Week")]
+
+        watcher = perception.ScreenWatcher(session, active_interval_s=0.05, idle_interval_s=0.05)
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", fake_shot),
+            patch.object(screen, "accessible", slow_ax),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+        ):
+            await watcher.start()
+            try:
+                # First capture returns immediately even while slow_ax is still blocked!
+                snap1 = await asyncio.wait_for(watcher.refresh_now(), timeout=0.5)
+                assert snap1.frame.seq == 1
+                assert len(snap1.table.elements) == 0
+
+                # Identical pixels do not push a duplicate frame.
+                snap2 = await watcher.refresh_now()
+                assert snap2.frame.seq == 1
+
+                # Changed pixels push a new frame and wake wait_for_change.
+                snap3 = await watcher.wait_for_change(1, timeout_s=0.5)
+                assert snap3 is not None and snap3.frame.seq == 2
+
+                # Unblocking slow_ax updates the table asynchronously.
+                ax_gate.set()
+                for _ in range(20):
+                    latest = watcher.latest()
+                    if latest is not None and len(latest.table.elements) == 1:
+                        break
+                    await asyncio.sleep(0.02)
+                latest = watcher.latest()
+                assert latest is not None and len(latest.table.elements) == 1
+            finally:
+                await watcher.stop()
+
+    asyncio.run(run())
+
+
+def test_screen_watcher_marks_password_field_focused() -> None:
+    async def run() -> None:
+        session = Session(Config(decider="local"))
+        watcher = perception.ScreenWatcher(session, active_interval_s=0.05, idle_interval_s=0.05)
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(
+                screen,
+                "accessible",
+                AsyncMock(return_value=[make_button("Password", password=True, focused=True)]),
+            ),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+        ):
+            await watcher.start()
+            try:
+                await watcher.refresh_now()
+                for _ in range(20):
+                    latest = watcher.latest()
+                    if latest is not None and latest.frame.meta.get("password"):
+                        break
+                    await asyncio.sleep(0.02)
+                latest = watcher.latest()
+                assert latest is not None and latest.frame.meta.get("password") is True
+                assert len(latest.table.elements) == 0
+            finally:
+                await watcher.stop()
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# 2. Streaming Speech (tandem/speech.py)
+# ---------------------------------------------------------------------------
+
+
+def test_speech_events_emits_partials_and_stops_mid_utterance() -> None:
+    voiced_chunk = b"\x00\x20" * (speech.CHUNK_BYTES // 2)
+    silent_chunk = bytes(speech.CHUNK_BYTES)
+
+    class FakeStreamTranscriber:
+        def __init__(self, partials: list[str], final: str) -> None:
+            self.partials = list(partials)
+            self.final = final
+            self.finalized = 0
+            self.reset_calls = 0
+
+        def feed(self, pcm: bytes) -> str:
+            return self.partials.pop(0) if self.partials else ""
+
+        def finalize(self, tail: bytes = b"") -> str:
+            self.finalized += 1
+            return self.final
+
+        def reset(self) -> None:
+            self.reset_calls += 1
+
+    async def audio_stop() -> AsyncIterator[bytes]:
+        # Continuous speech (no pause at all!) — stop must fire on partial!
+        for _ in range(30):
+            yield voiced_chunk
+
+    async def run_stop() -> None:
+        tx = FakeStreamTranscriber(["Stop", "Stop listening"], "never")
+        events = [
+            e async for e in speech.speech_events(audio_stop(), tx, voiced=lambda c: c == voiced_chunk, feed_frames=3)
+        ]
+        assert [e.kind for e in events] == ["onset", "stop"]
+        assert events[-1].text == "Stop"
+        assert tx.finalized == 0 and tx.reset_calls == 1
+
+    asyncio.run(run_stop())
+
+    async def audio_normal() -> AsyncIterator[bytes]:
+        for _ in range(10):
+            yield voiced_chunk
+        for _ in range(speech.DEFAULT_PAUSE_FRAMES):
+            yield silent_chunk
+
+    async def run_normal() -> None:
+        tx = FakeStreamTranscriber(["Show me", "Show me my week"], "Show me my week.")
+        events = [
+            e async for e in speech.speech_events(audio_normal(), tx, voiced=lambda c: c == voiced_chunk, feed_frames=3)
+        ]
+        assert [e.kind for e in events] == ["onset", "partial", "partial", "final"]
+        assert events[-1].text == "Show me my week."
+        assert tx.finalized == 1
+
+    asyncio.run(run_normal())
+
+
+# ---------------------------------------------------------------------------
+# 3. PersistentTerraSession (tandem/stream_planner.py)
+# ---------------------------------------------------------------------------
+
+
+def test_persistent_terra_reuses_thread_streams_lines_and_elides_unchanged_image() -> None:
+    async def run() -> None:
+        scripts = [
+            [
+                {"method": "item/agentMessage/delta", "params": {"delta": "press w\nclick "}},
+                {"method": "item/agentMessage/delta", "params": {"delta": "400 200\n"}},
+                {
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "tokenUsage": {"last": {"cachedInputTokens": 0, "inputTokens": 9600, "outputTokens": 12}}
+                    },
+                },
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ],
+            [
+                {"method": "item/agentMessage/delta", "params": {"delta": 'done "Next week"'}},
+                {
+                    "method": "thread/tokenUsage/updated",
+                    "params": {
+                        "tokenUsage": {"last": {"cachedInputTokens": 9600, "inputTokens": 9650, "outputTokens": 6}}
+                    },
+                },
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ],
+        ]
+        transport = FakeCodexTransport(scripts)
+        terra = stream_planner.PersistentTerraSession(
+            argv=["fake-codex", "app-server"],
+            transport_factory=lambda _argv, _cwd: transport,
+            effort="low",
+            service_tier="fast",
+        )
+        jpg, (w, h) = make_jpeg("white")
+        frame = Frame(jpg, w, h, 1.0)
+        try:
+            lines1 = [line async for line in terra.stream_turn("Show week", system_prompt="SYS", frame=frame)]
+            assert lines1 == ["press w", "click 400 200"]
+            assert terra.last_metrics.sent_image is True
+            assert terra.last_metrics.input_tokens == 9600
+
+            # Same frame on turn 2 -> text-only delta, SAME thread_id, 9600 cached tokens!
+            lines2 = [line async for line in terra.stream_turn("Next week", system_prompt="SYS", frame=frame)]
+            assert lines2 == ['done "Next week"']
+            assert terra.last_metrics.sent_image is False
+            assert terra.last_metrics.cached_tokens == 9600
+
+            thread_starts = [m for m in transport.sent if m.get("method") == "thread/start"]
+            turn_starts = [m for m in transport.sent if m.get("method") == "turn/start"]
+            assert len(thread_starts) == 1
+            assert thread_starts[0]["params"]["dynamicTools"] == []
+            assert thread_starts[0]["params"]["serviceTier"] == "fast"
+            assert len(turn_starts) == 2
+            assert len(turn_starts[0]["params"]["input"]) == 2  # image + text
+            assert len(turn_starts[1]["params"]["input"]) == 1  # text only!
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(run())
+
+
+def test_persistent_terra_fails_closed_on_unexpected_tool_and_never_sends_password_image() -> None:
+    async def run() -> None:
+        scripts = [
+            [
+                {"method": "item/started", "params": {"item": {"type": "commandExecution"}}},
+            ]
+        ]
+        transport = FakeCodexTransport(scripts)
+        terra = stream_planner.PersistentTerraSession(
+            argv=["fake-codex-2", "app-server"],
+            transport_factory=lambda _argv, _cwd: transport,
+        )
+        jpg, (w, h) = make_jpeg("white")
+        secret_frame = Frame(jpg, w, h, 1.0, meta={"password": True})
+        try:
+            with pytest.raises(ProviderError, match="does not allow"):
+                _ = [line async for line in terra.stream_turn("hi", system_prompt="SYS", frame=secret_frame)]
+            turn_starts = [m for m in transport.sent if m.get("method") == "turn/start"]
+            assert len(turn_starts[0]["params"]["input"]) == 1  # password frame omitted!
+            assert not terra.has_thread  # reset after error
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(run())
+
+
+def test_persistent_terra_rotates_thread_at_turn_limit() -> None:
+    async def run() -> None:
+        def ok_turn(text: str) -> list[dict[str, Any]]:
+            return [
+                {"method": "item/agentMessage/delta", "params": {"delta": text}},
+                {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+            ]
+
+        transport = FakeCodexTransport([ok_turn("noop"), ok_turn("noop"), ok_turn("noop")])
+        terra = stream_planner.PersistentTerraSession(
+            argv=["fake-codex-3", "app-server"],
+            transport_factory=lambda _argv, _cwd: transport,
+            max_thread_turns=2,
+        )
+        jpg, (w, h) = make_jpeg("white")
+        frame = Frame(jpg, w, h, 1.0)
+        try:
+            for _ in range(3):
+                _ = [line async for line in terra.stream_turn("tick", system_prompt="SYS", frame=frame)]
+            assert terra.last_metrics.thread_rotated is True
+            assert terra.last_metrics.sent_image is True  # re-sent image on rotated thread
+            thread_starts = [m for m in transport.sent if m.get("method") == "thread/start"]
+            assert len(thread_starts) == 2
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# 4. ContinuousLoop (tandem/continuous.py)
+# ---------------------------------------------------------------------------
+
+
+def test_continuous_loop_multi_tick_and_warm_followup_skips_jev() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner(
+            [
+                ["press w"],
+                ['done "Showing week of Dec 14-20"'],
+                ["press right"],
+                ['done "Showing week of Dec 21-27"'],
+            ]
+        )
+        service = AsyncMock(spec=DecisionService)
+        statuses: list[str] = []
+        traces: list[dict[str, Any]] = []
+
+        frames = [make_jpeg("white"), make_jpeg("blue"), make_jpeg("green")]
+        frame_idx = 0
+
+        async def fake_shot(win: dict[str, Any], **kwargs: Any) -> tuple[bytes, tuple[int, int]]:
+            return frames[frame_idx]
+
+        async def fake_exec(cmd: Any, *args: Any, **kwargs: Any) -> None:
+            nonlocal frame_idx
+            frame_idx = min(frame_idx + 1, len(frames) - 1)
+
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={"calendar": "Google Calendar"},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            status=statuses.append,
+            service=service,
+            on_trace=lambda _vid, rec: traces.append(rec),
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", fake_shot),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", side_effect=fake_exec) as posted,
+        ):
+            await loop.start()
+            try:
+                # Wake phrase bypasses Jev even when cold!
+                await loop.submit_speech("Hey Tandem, show me my week", stt_ms=40, wait=True)
+                assert service.request.await_count == 0
+                assert posted.await_count == 1
+                assert traces[-1]["outcome"] == "done"
+                assert "Dec 14-20" in statuses[-1]
+
+                # Warm follow-up also bypasses Jev AND skips resending unchanged screenshot!
+                await loop.submit_speech("What about next week?", stt_ms=35, wait=True)
+                assert service.request.await_count == 0
+                assert posted.await_count == 2
+                assert planner.calls[2]["sent_image"] is False
+                assert traces[-1]["outcome"] == "done"
+                assert "Dec 21-27" in statuses[-1]
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_adapts_visually_after_control_error() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner(
+            [
+                ["press #1"],
+                ["click 200 138"],
+                ['done "Switched to Week view"'],
+            ]
+        )
+        frames = [make_jpeg("white"), make_jpeg("blue")]
+        frame_idx = 0
+
+        async def fake_exec(cmd: Any, *args: Any, **kwargs: Any) -> None:
+            nonlocal frame_idx
+            if cmd.verb == "el_press":
+                raise RuntimeError("Cua refused the control")
+            frame_idx = 1
+
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            require_addressed_when_cold=False,
+        )
+        traces: list[dict[str, Any]] = []
+        loop.on_trace = lambda _vid, rec: traces.append(rec)
+
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", side_effect=lambda *a, **k: frames[frame_idx]),
+            patch.object(screen, "accessible", AsyncMock(return_value=[make_button("Week")])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", side_effect=fake_exec) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.watcher.refresh_now()
+                # Wait for async accessibility table to attach.
+                for _ in range(20):
+                    latest = loop.watcher.latest()
+                    if latest is not None and latest.table.elements:
+                        break
+                    await asyncio.sleep(0.02)
+                await loop.submit_speech("Show me my week", wait=True)
+                assert posted.await_count == 2
+                assert "Cua refused the control" in planner.calls[1]["text"]
+                assert traces[-1]["outcome"] == "done"
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_continuous_loop_enforces_real_freefall_confirmation(approved: bool) -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["press #1"], ['done "Deleted"']])
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            on_trace=lambda _vid, rec: traces.append(rec),
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[make_button("Delete")])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "ask_user", AsyncMock(return_value=approved)) as ask,
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.watcher.refresh_now()
+                for _ in range(20):
+                    latest = loop.watcher.latest()
+                    if latest is not None and latest.table.elements:
+                        break
+                    await asyncio.sleep(0.02)
+                await loop.submit_speech("Delete that", wait=True)
+                ask.assert_awaited_once()
+                assert posted.await_count == int(approved)
+                assert traces[-1]["outcome"] == ("done" if approved else "denied")
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_dry_run_posts_nothing() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["click 200 100", 'done "Clicked"']])
+        statuses: list[str] = []
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=False,
+            drive=False,
+            stop=KillSwitch(),
+            status=statuses.append,
+            on_trace=lambda _vid, rec: traces.append(rec),
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Click the button", wait=True)
+                posted.assert_not_awaited()
+                assert traces[-1]["outcome"] == "dry-run"
+                assert traces[-1]["steps"][0]["posted"] is False
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_cold_ambient_filtered_and_warm_noop_does_not_extend_window() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["noop"]])
+        service = AsyncMock(spec=DecisionService)
+        service.request.return_value = {"answers": {"addressed_to_agent": {"type": "noul", "noul": 0.05}}}
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            service=service,
+            on_trace=lambda _vid, rec: traces.append(rec),
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+        ):
+            await loop.start()
+            try:
+                # Cold ambient speech filtered by Jev without calling planner.
+                await loop.submit_speech("Nice weather outside", wait=True)
+                assert len(planner.calls) == 0
+                assert traces[-1]["outcome"] == "ignored"
+                assert not loop.is_warm
+
+                # Once warm, ambient speech goes to planner which responds noop without refreshing warm clock.
+                loop.note_external_action("Open calendar", "Opened Google Calendar")
+                t_before = loop._last_interaction_at
+                await asyncio.sleep(0.02)
+                await loop.submit_speech("Hold on talking to someone", wait=True)
+                assert len(planner.calls) == 1
+                assert traces[-1]["outcome"] == "ignored"
+                assert loop._last_interaction_at == t_before
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_mid_flight_redirection_interrupts_active_turn() -> None:
+    async def run() -> None:
+        started = asyncio.Event()
+
+        class SlowThenFastPlanner(ScriptedLoopPlanner):
+            async def stream_turn(
+                self, text: str, *, system_prompt: str, frame: Frame | None = None
+            ) -> AsyncIterator[str]:
+                self.calls.append({"text": text})
+                if len(self.calls) == 1:
+                    started.set()
+                    await asyncio.Event().wait()
+                yield 'done "Month view"'
+
+        planner = SlowThenFastPlanner([])
+        statuses: list[str] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            status=statuses.append,
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Show me my week", wait=False)
+                await asyncio.wait_for(started.wait(), timeout=1.0)
+                await loop.submit_speech("Actually show month view", wait=True)
+                assert planner.interrupted >= 1
+                assert "Month view" in statuses[-1]
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_native_t3_receipt_and_send_confirmation() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner(
+            [
+                ['native "t3 list Tandem"'],
+                ['native "t3 send T1 Summarize progress"'],
+            ]
+        )
+        t3_client = T3Code()
+        t3_client.binary = "/fake/t3"
+        t3_client.projects = {"Tandem": "proj_1"}
+        t3_client.call = AsyncMock(
+            return_value={
+                "threads": [{"threadId": "th_1", "title": "Continuous", "status": "running", "model": "neon"}]
+            }
+        )
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=False,
+            stop=KillSwitch(),
+            t3_client=t3_client,
+            on_trace=lambda _vid, rec: traces.append(rec),
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "ask_user", AsyncMock(return_value=False)) as ask,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Send summary to Tandem thread", wait=True)
+                # Tick 1 listed threads (allowed without confirmation); Tick 2 asked confirmation and denied!
+                assert "Continuous" in planner.calls[1]["text"]
+                ask.assert_awaited_once()
+                assert "Summarize progress" in ask.await_args.args[0]
+                assert traces[-1]["outcome"] == "denied"
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_repeat_guard_stops_stuck_loop() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["press w"], ["press w"], ["press w"], ["press w"]])
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            on_trace=lambda _vid, rec: traces.append(rec),
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+            patch.object(continuous, "POST_INPUT_CHANGE_TIMEOUT_S", 0.02),
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Show me my week", wait=True)
+                assert posted.await_count == 3
+                assert traces[-1]["outcome"] == "stuck"
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_voice_session_continuous_bridges_local_nav_to_warm_planner() -> None:
+    async def run() -> None:
+        voiced_chunk = b"\x00\x20" * (speech.CHUNK_BYTES // 2)
+        silent_chunk = bytes(speech.CHUNK_BYTES)
+
+        async def chunks() -> AsyncIterator[bytes]:
+            for _ in range(3):
+                for _ in range(6):
+                    yield voiced_chunk
+                for _ in range(speech.DEFAULT_PAUSE_FRAMES):
+                    yield silent_chunk
+
+        utterance_texts = iter(["Open my calendar.", "Show me my week.", "Stop listening."])
+        tx = speech.BatchTranscriberAdapter(lambda _pcm: next(utterance_texts))
+        planner = ScriptedLoopPlanner([['done "Week shown"']])
+        statuses: list[str] = []
+        session = voice.VoiceSession(
+            live=True,
+            planner=voice.TERRA,
+            terra=None,
+            status=statuses.append,
+            loop_planner=planner,
+        )
+        session.drive = True
+        service = AsyncMock(spec=DecisionService)
+        session.service = service
+
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(voice, "navigate", AsyncMock()) as nav,
+        ):
+            await session.listen_continuous(chunks(), tx, voiced=lambda c: c == voiced_chunk, replay=True)
+            nav.assert_awaited_once()
+            # Follow-up "Show me my week." skipped Jev (warm from local nav) and saw the local nav context!
+            assert service.request.await_count == 0
+            assert len(planner.calls) == 1
+            assert "Open my calendar." in planner.calls[0]["text"]
+            assert "Week shown" in statuses
+            assert session.stop.stopped
+
+    asyncio.run(run())
+
+
+def test_stateless_stream_planner_adapter_streams_fake_provider() -> None:
+    async def run() -> None:
+        adapter = stream_planner.StatelessStreamPlanner(FakeProvider(script='press w\ndone "ok"'))
+        lines = [line async for line in adapter.stream_turn("Week", system_prompt="SYS")]
+        assert lines == ["press w", 'done "ok"']
+        assert adapter.has_thread
+
+    asyncio.run(run())
+
+
+def test_coordinate_click_over_delete_button_still_requires_confirmation() -> None:
+    async def run() -> None:
+        # WINDOW at=[100,100], size=[1024,640], frame=(320,200).
+        # Button at x=140, y=120, w=100, h=36 -> scaled center ~(28, 12) in 320x200 frame.
+        planner = ScriptedLoopPlanner([["click 28 12"]])
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            on_trace=lambda _vid, rec: traces.append(rec),
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[make_button("Delete")])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "ask_user", AsyncMock(return_value=False)) as ask,
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.watcher.refresh_now()
+                for _ in range(20):
+                    latest = loop.watcher.latest()
+                    if latest is not None and latest.table.elements:
+                        break
+                    await asyncio.sleep(0.02)
+                await loop.submit_speech("Click that", wait=True)
+                ask.assert_awaited_once()
+                posted.assert_not_awaited()
+                assert traces[-1]["outcome"] == "denied"
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
