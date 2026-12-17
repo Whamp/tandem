@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Use the desktop's user manager so the microphone survives closing the terminal.
+set -eu
+unit=tandem-voice.service
+case ${1:-} in
+status) exec systemctl --user is-active "$unit" ;;
+off) exec systemctl --user stop "$unit" ;;
+toggle)
+    if systemctl --user is-active --quiet "$unit"; then
+        exec systemctl --user stop "$unit"
+    fi
+    shift
+    ;;
+on) shift ;;
+*)
+    echo "Usage: tandem {toggle|on|off|status} [--live] [--planner local|go|terra]"
+    exit 2
+    ;;
+esac
+root=$(dirname "$(dirname "$(readlink -f "$0")")")
+cmd=("$root/.venv/bin/python" -m tandem.voice --notify "$@")
+if [[ " $* " == *" --planner go "* || " $* " == *" --planner=go "* ]]; then
+    cmd=("$HOME/.local/bin/agent-vault-run" "${cmd[@]}")
+fi
+exec systemd-run --user --collect --unit="$unit" --working-directory="$root" \
+    --property=KillMode=mixed --property=TimeoutStopSec=5s -- "${cmd[@]}"

@@ -1,0 +1,91 @@
+# Hands-free navigation on Omarchy
+
+Press **Super + Alt + V** once on desktop and wait for “Listening · live”.
+Speak without holding a key or saying a wake word. Pause between requests.
+Press the same shortcut again or say **“Stop listening”**. The listener stays
+off across login. Handy's dictation shortcuts still work separately.
+
+Try these commands.
+
+- “Open my calendar.”
+- “Show my messages.”
+- “Switch to the browser and then switch to T3 Code.”
+- “Go to workspace three.”
+- “Open Gmail.” You can also name Proton Mail or Outlook.
+
+The shortcut runs the local path with live navigation explicitly enabled.
+Anyone or anything the microphone hears could trigger a matching command.
+There is no speaker identification. Tandem checks the foreground window
+class or workspace twice. It cannot tell whether a web app finished loading,
+which account it shows, or what the page contains. It cannot send mail, type
+text or manage events. A second request while a step is pending gets a
+request to repeat. Stop interrupts pending work but cannot undo a switch.
+
+## App names
+
+Edit `~/.config/tandem/apps.json` and restart listening to change spoken
+names. This example chooses Gmail. Leave out the email line to ask for an
+explicit app name instead.
+
+```json
+{
+  "calendar": "Google Calendar",
+  "schedule": "Google Calendar",
+  "messages": "Google Messages",
+  "email": "Gmail"
+}
+```
+
+Values must be names in [the destination list](intent.py). The desktop uses
+Chromium and the installed Omarchy web app launchers. Tandem focuses an
+existing matching window first. It stops if there are multiple matches and
+none is active.
+
+## Run and test
+
+Use the project Python 3.12 environment, Handy's cached Parakeet Unified
+English 0.6B Q8 model, `parec` on PipeWire, `hyprctl`, and `notify-send`.
+The desktop command is a link to [scripts/tandem](../scripts/tandem).
+It starts a transient systemd user service. The Hyprland binding runs
+`tandem toggle --live`. Without `--live` the command previews its plan.
+
+```sh
+uv pip install --python .venv/bin/python -e '.[dev,tandem-voice]'
+scripts/tandem on
+scripts/tandem status
+scripts/tandem off
+TANDEM_TRACE_BUCKET='' .venv/bin/python -m tandem.voice --wav example-16khz.wav
+.venv/bin/python -m pytest -p no:cacheprovider tests/test_tandem_voice.py
+```
+
+WAV replay uses 16-bit PCM, detects each pause, and waits for each request
+to finish before processing the next one. With the microphone, capture
+continues during planning and verification. Use “stop listening” or the toggle
+to interrupt. Silence detection normally adds 420 ms. Pauses can split one
+request, and noise can delay it. The session loads the same GGUF file as
+Handy once via transcribe.cpp. It never pastes via the clipboard.
+
+The shortcut uses local matching only. With `scripts/tandem on --planner go`
+or `scripts/tandem on --planner terra`, unknown navigation requests and
+other utterances addressed to Tandem can send their transcript and app
+map to DeepSeek or Terra at low effort. Go uses Agent Vault. Neither receives
+microphone audio. The planner can return only listed destinations. It may
+misinterpret speech. Both commands default to dry run.
+
+[Trace collection](RECOVERY.md) includes attempted requests, source,
+transcript, plan, observations, outcome and timings. It excludes raw audio.
+Configure a remote destination via `TANDEM_TRACE_BUCKET`. Use `TANDEM_TRACE_BUCKET=''` with
+the foreground Python command for private tests. The systemd service reads
+the saved setting. Use `journalctl --user -u tandem-voice.service` for status.
+
+## December 17 desktop check
+
+Synthesized speech through a temporary PipeWire input opened or focused
+Google Calendar, Google Messages and T3 Code, then stopped listening. With
+windows already open, the three switches verified about 0.61–0.64 seconds
+after the last voiced samples, including the pause and input buffering.
+Separate WAV replays launched Calendar and Messages and switched between
+Chromium and T3 Code. Dry runs tried both subscription planners. Both
+declined a combined calendar and send request. They disagreed on “open the
+code editor from T3”. These are smoke tests. They do not measure accuracy
+on the speaker's voice, conversations or a noisy room.

@@ -4,7 +4,7 @@ Tandem is a private working fork of [Freefall](https://github.com/walidboulanoua
 It explores one idea from [localdive](https://github.com/EschatiaLabs/localdive).
 A small model picks on-screen controls from a list and reports how sure it is.
 
-**Status: milestone 2 in progress.** Start with [live desktop results](tandem/DESKTOP.md), [subscription planners](tandem/PLANNERS.md), [persistent sessions](tandem/SESSIONS.md) and [action verification](tandem/MILESTONE-2.md). Read [the design](tandem/DESIGN.md) and
+**Status: hands-free navigation prototype.** Start with [voice mode](tandem/VOICE.md), [recovery](tandem/RECOVERY.md), [live desktop results](tandem/DESKTOP.md), [subscription planners](tandem/PLANNERS.md), [persistent sessions](tandem/SESSIONS.md) and [action verification](tandem/MILESTONE-2.md). Read [the design](tandem/DESIGN.md) and
 [the results](tandem/MILESTONE-1.md), including the [independent review and
 follow-up](tandem/SELECTION.md), [Omarchy replays](tandem/REPLAYS.md) and
 [real application workflows](tandem/APPS.md).
