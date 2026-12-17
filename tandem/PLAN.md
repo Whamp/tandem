@@ -33,10 +33,9 @@ execution is tracked separately.
 
 ## Milestone 1: which steps benefit from a decision model?
 
-[Initial results](MILESTONE-1.md), [follow-up experiments](SELECTION.md) and
-[Omarchy replays](REPLAYS.md).
-Keep the conservative text matcher as the reference. Test additional real apps, planner
-requests and changing control lists before adding a model to Freefall.
+[Initial results](MILESTONE-1.md), [follow-up experiments](SELECTION.md),
+[Omarchy replays](REPLAYS.md) and [application workflows](APPS.md).
+Keep exact matching as the reference. The picker stays outside Freefall.
 
 Replay saved cases without driving the desktop or changing the planner loop.
 Keep automated tests offline. Run hosted comparisons as separate experiments
@@ -62,7 +61,8 @@ Keep real screenshots, private labels and text to type off hosted services.
       including network time. Separate cold starts. Record model version,
       quantization, peak memory where measurable, and cost per correct pick.
 - [x] Replay multi-step plans, corrections, interruptions and blocked actions.
-- [ ] Verify effects on independent app workflows, including selection changes.
+- [x] Verify effects on independent app workflows, including selection changes.
+- [ ] Test whether the planner detects missing effects and recovers on new tasks.
 
 **Proposed targets:** at most 2% wrong among accepted picks, at least 20 percentage
 points more steps handled overall than shortcuts and text matching at that error

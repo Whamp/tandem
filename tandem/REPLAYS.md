@@ -108,10 +108,9 @@ tasks. They cannot establish a 2% error bound. Staged file paths assume a
 successful selection. A correct pick scores the proposed target only.
 We did not measure actual effects, end-to-end time or saved planner calls.
 
-Next, record independent applications with verified before-and-after state.
-Include changes while waiting for a reply and blocked actions that later
-become available. Test whether the planner can recover without repeating a
-completed action. Keep keyboard execution separate.
+The [application study](APPS.md) checks before-and-after state in four
+installed apps. Recovery and changes during an outstanding request still
+need testing. Keyboard execution stays separate.
 
 ## Reproduce
 

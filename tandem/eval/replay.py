@@ -23,14 +23,24 @@ INSTRUCTIONS = (
 )
 
 
-def load_tables() -> dict[str, ElementTable]:
+def load_tables(source: Path = DATA / "frames.jsonl") -> dict[str, ElementTable]:
     """Restore the columns recorded from the Linux client's element_table."""
     tables = {}
-    for line in (DATA / "frames.jsonl").read_text().splitlines():
+    for line in source.read_text().splitlines():
         key, rows = json.loads(line)
         elements = [
-            dict(n=n, role=role, title=title, x=x, y=y, w=w, h=h, enabled=bool(enabled))
-            for n, role, title, x, y, w, h, enabled in rows
+            dict(
+                n=n,
+                role=role,
+                title=title,
+                x=x,
+                y=y,
+                w=w,
+                h=h,
+                enabled=bool(enabled),
+                value=value[0] if value else None,
+            )
+            for n, role, title, x, y, w, h, enabled, *value in rows
         ]
         tables[key] = parse_table(dict(table=key, frame_seq=0, frame=[1600, 1200], elements=elements))
     return tables
