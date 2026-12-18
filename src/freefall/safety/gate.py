@@ -1412,10 +1412,39 @@ class SafetyGate:
     def rule_check(self, cmd: Command, held: Iterable[str] = ()) -> Verdict | None:
         if cmd.verb == "native":
             text = cmd.args["text"]
+            if text.startswith("help "):
+                return Verdict("allow", "inspect native app commands")
             if text.startswith(("t3 send ", "t3 start ")):
                 return self.text_rules(text) or Verdict("confirm", "send work to a T3 agent")
             if text == "t3 projects" or text.startswith(("t3 list ", "t3 read ")):
                 return Verdict("allow", "read T3 Code state")
+            if text.startswith(("done add ", "done comment ", "done complete ")):
+                return self.text_rules(text) or Verdict("confirm", "modify a Done task card")
+            if text in {"done open", "done inbox", "done up"} or text.startswith(("done list", "done show ")):
+                return Verdict("allow", "read Done task cards")
+            if text.startswith("calendar add "):
+                return self.text_rules(text) or Verdict("confirm", "create a Google Calendar event")
+            if text in {"calendar today", "calendar week"} or text.startswith(("calendar days ", "calendar search ")):
+                return Verdict("allow", "read Google Calendar events")
+            if text in {"email recent", "email stats", "mail recent", "mail stats"} or text.startswith(
+                ("email recent ", "email search ", "email read ", "mail recent ", "mail search ", "mail read ")
+            ):
+                return Verdict("allow", "read email archive")
+            if text in {
+                "spotify status",
+                "spotify play",
+                "spotify pause",
+                "spotify toggle",
+                "spotify next",
+                "spotify prev",
+                "media status",
+                "media play",
+                "media pause",
+                "media toggle",
+                "media next",
+                "media prev",
+            }:
+                return Verdict("allow", "control local media playback")
             return Verdict("deny", "unsupported native operation")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]

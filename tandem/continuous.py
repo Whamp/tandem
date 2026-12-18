@@ -32,6 +32,7 @@ from freefall.server.dispatch import WireGate
 from freefall.server.session import Session
 from freefall.types import Frame
 from tandem import screen, t3
+from tandem.native_hub import NativeHub
 from tandem.decisions import DecisionService, DesktopDecider
 from tandem.inputs import HeldInputs, execute_input
 from tandem.omarchy import ask_user
@@ -89,10 +90,12 @@ def has_wake_phrase(transcript: str) -> bool:
     return bool(WAKE_RE.search(transcript))
 
 
-def build_system_prompt(*, t3_available: bool, mode: str) -> str:
+def build_system_prompt(*, t3_available: bool = False, mode: str, native_hint: str | None = None) -> str:
     """Assemble the stable system prompt for the persistent planner thread."""
     parts = [BASE_SYSTEM_PROMPT.strip()]
-    if t3_available:
+    if native_hint:
+        parts.append(native_hint.strip())
+    elif t3_available:
         parts.append(t3.HINT.strip())
     if mode == "background":
         parts.append(
@@ -127,7 +130,7 @@ class _LoopSessionBridge:
 
     status: Callable[[str], None]
     stop: KillSwitch
-    t3_client: t3.T3Code
+    native_hub: NativeHub
     get_window_address: Callable[[], str]
     confirmations: list[dict[str, Any]] = field(default_factory=list)
     session: Session | None = None
@@ -140,8 +143,10 @@ class _LoopSessionBridge:
         summary = str(data.get("summary", ""))
         action = parse_line(summary)
         if isinstance(action, Command) and action.verb == "native":
-            with suppress(ValueError, KeyError):
-                summary = self.t3_client.confirmation(action.args["text"])
+            with suppress(ValueError, KeyError, RuntimeError):
+                confirmed = self.native_hub.confirmation(action.args["text"])
+                if confirmed:
+                    summary = confirmed
         self.status("Waiting for confirmation…")
         target_addr = self.get_window_address()
         approved = await ask_user(summary)
@@ -169,6 +174,7 @@ class ContinuousLoop:
         status: Callable[[str], None] = print,
         service: DecisionService | None = None,
         t3_client: t3.T3Code | None = None,
+        native_hub: NativeHub | None = None,
         observe: Callable[[screen.Snapshot], None] | None = None,
         on_trace: Callable[[str, dict[str, Any]], None] | None = None,
         on_addressed: Callable[[str, dict[str, Any]], None] | None = None,
@@ -184,7 +190,8 @@ class ContinuousLoop:
         self.stop = stop
         self.status = status
         self.service = service
-        self.t3 = t3_client or t3.T3Code()
+        self.t3 = t3_client or (native_hub.t3 if native_hub is not None else t3.T3Code())
+        self.native = native_hub or NativeHub(t3_client=self.t3)
         self.on_trace = on_trace
         self.on_addressed = on_addressed
         self.warm_window_s = warm_window_s
@@ -194,7 +201,7 @@ class ContinuousLoop:
         self._bridge = _LoopSessionBridge(
             status=status,
             stop=stop,
-            t3_client=self.t3,
+            native_hub=self.native,
             get_window_address=self._current_window_address,
         )
         self.session: _LoopSession = _LoopSession(Config(decider="local"), self._bridge)
@@ -223,6 +230,7 @@ class ContinuousLoop:
         self._system_prompt: str = build_system_prompt(
             t3_available=self.t3.available,
             mode=self.session.mode,
+            native_hint=self.native.planner_hint(),
         )
 
     def _current_window_address(self) -> str:
@@ -256,7 +264,7 @@ class ContinuousLoop:
         """Stop active ticks, release held inputs, and shut down perception."""
         await self.interrupt(reason="listener closed")
         await self.watcher.stop()
-        await self.t3.close()
+        await self.native.close()
 
     async def interrupt(self, *, reason: str = "interrupted") -> None:
         """Immediately interrupt any in-flight turn and release held inputs."""
@@ -496,8 +504,9 @@ class ContinuousLoop:
         t0 = perf_counter()
         try:
             if cmd.verb == "native":
-                self.status("Checking T3 Code…")
-                result = await self.t3.execute(cmd.args["text"], self.stop)
+                native_text = cmd.args["text"]
+                self.status(self.native.status_label(native_text))
+                result = await self.native.execute(native_text, self.stop)
                 step.update(posted=True, result=result, action_ms=round((perf_counter() - t0) * 1000))
                 receipt_json = json.dumps(result, ensure_ascii=False)[:2400]
                 return _ExecutionReceipt(cmd.raw, True, receipt_json, mutated=True), None, False
@@ -580,7 +589,7 @@ class ContinuousLoop:
                 self.on_addressed(voice_id, record)
 
             self._last_user_request = transcript
-            self.t3.begin_request()
+            self.native.begin_request()
             self.watcher.set_active(True)
 
             view = self.watcher.latest()

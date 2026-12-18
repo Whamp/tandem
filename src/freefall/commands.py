@@ -431,9 +431,12 @@ def parse_line(
         if verb == "point" and not (text.strip() and len(text) <= MAX_POINT_CHARS and text.isprintable()):
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "native" and not (
-            quoted and text.startswith("t3 ") and text.isprintable() and len(text) <= MAX_TYPE_CHARS
+            quoted
+            and text.startswith(("help ", "t3 ", "done ", "calendar ", "email ", "mail ", "spotify ", "media "))
+            and text.isprintable()
+            and len(text) <= MAX_TYPE_CHARS
         ):
-            return bad("native requires one quoted T3 operation")
+            return bad("native requires one quoted supported native operation")
         if verb == "open":
             if not (text.strip() and len(text) <= MAX_OPEN_CHARS and text.isprintable()):
                 return bad(f"open needs an app, folder or link (1-{MAX_OPEN_CHARS} printable chars)")
