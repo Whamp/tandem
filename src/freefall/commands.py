@@ -432,7 +432,23 @@ def parse_line(
             return bad(f"point needs one short instruction (1-{MAX_POINT_CHARS} printable chars)")
         if verb == "native" and not (
             quoted
-            and text.startswith(("help ", "t3 ", "done ", "calendar ", "email ", "mail ", "spotify ", "media "))
+            and text.startswith(
+                (
+                    "help ",
+                    "t3 ",
+                    "done ",
+                    "calendar ",
+                    "email ",
+                    "mail ",
+                    "spotify ",
+                    "media ",
+                    "browser ",
+                    "web ",
+                    "messages ",
+                    "sms ",
+                    "signal ",
+                )
+            )
             and text.isprintable()
             and len(text) <= MAX_TYPE_CHARS
         ):

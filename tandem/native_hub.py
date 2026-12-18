@@ -15,6 +15,8 @@ from typing import Any, Protocol
 
 from tandem import t3
 from tandem.native_apps import CalendarProvider, DoneProvider, EmailProvider, SpotifyProvider
+from tandem.native_browser import BrowseBridge, BrowserProvider, MessagesProvider
+from tandem.native_signal import SignalProvider
 
 
 class NativeProvider(Protocol):
@@ -68,6 +70,7 @@ class NativeHub:
         providers: list[NativeProvider] | None = None,
     ) -> None:
         self.t3 = t3_client or t3.T3Code()
+        self._browse_bridge = BrowseBridge() if providers is None else None
         self._providers: list[NativeProvider] = (
             list(providers)
             if providers is not None
@@ -77,6 +80,9 @@ class NativeHub:
                 CalendarProvider(),
                 EmailProvider(),
                 SpotifyProvider(),
+                BrowserProvider(bridge=self._browse_bridge),
+                MessagesProvider(bridge=self._browse_bridge),
+                SignalProvider(),
             ]
         )
         self._by_key: dict[str, NativeProvider] = {}
@@ -107,6 +113,11 @@ class NativeHub:
             "mail": "Checking Email…",
             "spotify": "Controlling Spotify…",
             "media": "Controlling media…",
+            "browser": "Using Browser…",
+            "web": "Using Browser…",
+            "messages": "Checking Messages…",
+            "sms": "Checking Messages…",
+            "signal": "Checking Signal…",
         }
         return labels.get(prefix, f"Running {prefix}…")
 
@@ -161,6 +172,8 @@ class NativeHub:
 
     async def close(self) -> None:
         await asyncio.gather(*(p.close() for p in self._providers), return_exceptions=True)
+        if self._browse_bridge is not None:
+            await self._browse_bridge.close()
 
 
 async def _main(argv: list[str]) -> int:

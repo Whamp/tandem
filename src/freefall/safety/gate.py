@@ -1445,6 +1445,66 @@ class SafetyGate:
                 "media prev",
             }:
                 return Verdict("allow", "control local media playback")
+            if text.startswith(("browser click ", "browser fill ", "web click ", "web fill ")):
+                return self.text_rules(text) or Verdict("confirm", "interact with a browser page")
+            if text in {"browser status", "browser tabs", "web status", "web tabs"} or text.startswith(
+                (
+                    "browser open ",
+                    "browser read ",
+                    "browser snapshot ",
+                    "browser close ",
+                    "web open ",
+                    "web read ",
+                    "web snapshot ",
+                    "web close ",
+                )
+            ):
+                return Verdict("allow", "read or manage Tandem background browser tabs")
+            if text.startswith(
+                (
+                    "messages archive ",
+                    "messages mark-unread ",
+                    "messages mark-read ",
+                    "messages mute ",
+                    "messages unmute ",
+                    "sms archive ",
+                    "sms mark-unread ",
+                    "sms mark-read ",
+                    "sms mute ",
+                    "sms unmute ",
+                )
+            ):
+                return self.text_rules(text) or Verdict("confirm", "modify a Google Messages conversation")
+            if text in {
+                "messages recent",
+                "messages list",
+                "messages unread",
+                "messages code",
+                "sms recent",
+                "sms list",
+                "sms unread",
+                "sms code",
+            } or text.startswith(
+                (
+                    "messages recent ",
+                    "messages list ",
+                    "messages search ",
+                    "messages read ",
+                    "messages code ",
+                    "sms recent ",
+                    "sms list ",
+                    "sms search ",
+                    "sms read ",
+                    "sms code ",
+                )
+            ):
+                return Verdict("allow", "read Google Messages")
+            if text.startswith("signal send "):
+                return self.text_rules(text) or Verdict("confirm", "send a Signal message")
+            if text in {"signal status", "signal contacts", "signal groups", "signal recent"} or text.startswith(
+                ("signal contacts ", "signal groups ", "signal recent ")
+            ):
+                return Verdict("allow", "read Signal state")
             return Verdict("deny", "unsupported native operation")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]

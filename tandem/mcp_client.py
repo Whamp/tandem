@@ -106,7 +106,11 @@ def _extract_tool_result(name: str, response: Any) -> dict[str, Any]:
         return structured
     for part in getattr(response, "content", None) or []:
         if getattr(part, "type", None) == "text" and getattr(part, "text", None):
-            parsed = json.loads(part.text)
+            text = str(part.text)
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                return {"text": text}
             if isinstance(parsed, dict):
                 return parsed
             return {"result": parsed}

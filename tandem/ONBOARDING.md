@@ -1,6 +1,6 @@
 # Automated App Onboarding Notes for Tandem
 
-Notes captured while onboarding T3 Code, Done, Google Calendar, Email (`msgvault`), and Spotify/MPRIS on Omarchy, aimed at generalizing app onboarding for any user's desktop.
+Notes captured while onboarding T3 Code, Done, Google Calendar, Email (`msgvault`), Spotify/MPRIS, Chromium Browser (`browse`), Google Messages, and Signal on Omarchy, aimed at generalizing app onboarding for any user's desktop.
 
 ## 1. Core Architectural Principle: Progressive Disclosure Over Schema Dumping
 
@@ -42,9 +42,11 @@ Omarchy's pattern of wrapping web services as Chromium `--app=` windows splits o
 3. **Subtle CLI/config mismatches:** On this desktop, `t3` on `PATH` was older than the running server (`server-runtime.json` pointed to the matching versioned binary), and `msgvault` required `SSL_CERT_FILE` pointing to its Proton Bridge CA bundle. Onboarding adapters should probe runtime metadata files rather than assuming bare `PATH` binaries work out of the box.
 4. **Never silently retry writes across transports:** Fallback from persistent MCP to CLI is safe for read-only lookups (`list`, `read`), never for mutating calls (`send`, `start`, `add`) where the first attempt may already have succeeded.
 5. **User-facing safety preview during onboarding:** When onboarding generates or enables a new app adapter (especially via `rea` or an imported MCP server), it should present the read vs. write tool classification to the user once and lock writes behind Freefall's `confirm` tier by default — never auto-allowing newly discovered write tools.
+6. **Single-window webapps & shared Chromium sessions:** Apps like Google Messages and WhatsApp Web only allow one active web session at a time. Reusing one persistent `browse mcp` stdio process across `BrowserProvider` and `MessagesProvider` (with `group="tandem"` isolation for browser tabs, an `flock` lockfile for single-window flows, and a detached `"Use here"` handback to the user's open Omarchy webapp window) prevents focus stealing and avoids fighting the user's open window.
+7. **When `rea` says "stop and use a companion protocol":** Static `rea` analysis of Signal Desktop 8.36.0 (`bundles/main.js`, 187k AST nodes) confirmed zero local HTTP/WebSocket servers, zero D-Bus messaging endpoints, and OS-keychain-encrypted SQLCipher storage (`safeStorage`), while default Electron windows on Wayland expose only an empty shell over AT-SPI. Automated onboarding should recognize hardened apps like this and route them to an official/sanctioned companion protocol (`signal-cli` JSON-RPC daemon) instead of scraping empty accessibility trees or fighting encryption boundaries.
 
-## 5. Next Concrete Step Toward General Onboarding
+## 5. Implemented Scanner & Next Concrete Step
 
-Add a declarative user adapter manifest (`~/.config/tandem/native-apps.json`) plus `tandem onboard --scan`:
-- `--scan` inspects the 4 layers above (read-only) and prints a ranked onboarding plan showing which apps can connect immediately (MPRIS, existing MCPs, local APIs), which need one-time OAuth, which are Chromium webapps eligible for `browse`, and which would need `rea` or UI fallback.
-- Approved stdio/HTTP MCP servers can be registered declaratively in `native-apps.json` with an explicit `read_tools` / `confirm_tools` split, automatically hidden behind `native "help <app>"` without writing new Python code per app.
+`tandem onboard --scan` ([onboard.py](onboard.py)) now runs the read-only 4-layer scan across agent MCP configs, OS buses, `.desktop` webapps/native apps, and local CLIs/web-flows, and `--write-manifest` emits a fail-closed starter manifest at `~/.config/tandem/native-apps.json` (every discovered MCP candidate starts with `"enabled": false` and empty `read_tools` / `confirm_tools` until reviewed).
+
+Next concrete step: add a generic `ManifestMcpProvider` in `NativeHub` that loads user-approved entries from `~/.config/tandem/native-apps.json` and exposes each one through the same progressive-disclosure `native "help <app>"` surface and fail-closed `SafetyGate` classification.
