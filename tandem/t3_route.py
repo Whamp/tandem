@@ -23,7 +23,7 @@ class ThreadQuery:
 
 def thread_questions(t3) -> list[Question]:
     """Offer reads only when the host can resolve their targets."""
-    if not (t3.binary or t3.bridge):
+    if not t3.available:
         return []
     options = [OTHER]
     if t3.selected:

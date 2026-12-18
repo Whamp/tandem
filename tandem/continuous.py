@@ -221,7 +221,7 @@ class ContinuousLoop:
         self._last_elements_key: tuple[str, int, int] | None = None
         self._sent_static_context: bool = False
         self._system_prompt: str = build_system_prompt(
-            t3_available=bool(self.t3.binary or self.t3.bridge),
+            t3_available=self.t3.available,
             mode=self.session.mode,
         )
 
@@ -256,6 +256,7 @@ class ContinuousLoop:
         """Stop active ticks, release held inputs, and shut down perception."""
         await self.interrupt(reason="listener closed")
         await self.watcher.stop()
+        await self.t3.close()
 
     async def interrupt(self, *, reason: str = "interrupted") -> None:
         """Immediately interrupt any in-flight turn and release held inputs."""

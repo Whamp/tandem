@@ -206,7 +206,7 @@ class OmarchyClient:
         self.brain.cfg.early_done_threshold = None
         if not self.native_result and "last_check_ms" not in self.record:
             self.status("Checking T3 Code…")
-        step["transport"] = "mcp" if self.t3.bridge else "t3-cli"
+        step["transport"] = self.t3.transport_name
         start = perf_counter()
         try:
             result = await self.t3.execute(text, self.stop)
@@ -294,7 +294,7 @@ class OmarchyClient:
         self.record["mode"] = session.mode
         brain = session.brain(model=provider, planning=True, provider=provider.name)
         self.brain = brain
-        if self.t3.binary or self.t3.bridge:
+        if self.t3.available:
             brain.hints.append(self.t3.planner_hint())
         # Keep the existing safety decider independent from the picker.
         brain.killswitch = brain.executor.killswitch = self.stop
