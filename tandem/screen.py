@@ -10,6 +10,7 @@ from PIL import Image, ImageChops
 
 from freefall.elements import MAX_ELEMENTS, ElementTable, parse_table
 from freefall.types import Frame
+from tandem import capture as capture_daemon
 from tandem.omarchy import command, command_bytes, cua
 
 
@@ -23,6 +24,12 @@ async def active_window():
 async def screenshot(window, *, pointer=False, max_dim=1280):
     x, y = window["at"]
     w, h = window["size"]
+    client = capture_daemon.default_client()
+    if client.available():
+        try:
+            return await client.capture(x, y, w, h, max_dim=max_dim, pointer=pointer)
+        except (RuntimeError, OSError, TimeoutError, ValueError, asyncio.IncompleteReadError):
+            pass
     scale = min(1, max_dim / max(w, h))
     data = await command_bytes(
         "grim",

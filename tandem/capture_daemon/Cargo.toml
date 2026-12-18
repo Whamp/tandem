@@ -1,0 +1,16 @@
+[package]
+name = "tandem-capture"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Persistent Wayland wlr-screencopy JPEG capture helper for Tandem on Hyprland"
+license = "MIT"
+publish = false
+
+[dependencies]
+jpeg-encoder = "0.6.1"
+memmap2 = "0.9.5"
+tempfile = "3.19.1"
+wayland-client = "0.31.10"
+wayland-protocols = { version = "0.32.8", features = ["client", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.8", features = ["client"] }

@@ -19,7 +19,8 @@ from PIL import Image, ImageChops
 from freefall.elements import ElementTable
 from freefall.server.session import Session
 from freefall.types import Frame
-from tandem import screen
+from tandem import capture as capture_daemon
+from tandem import hyprland, screen
 from tandem.omarchy import command
 
 DEFAULT_MAX_DIM = 1024
@@ -192,6 +193,7 @@ class ScreenWatcher:
         self._running = False
         self._visual_task: asyncio.Task[None] | None = None
         self._ax_task: asyncio.Task[None] | None = None
+        self._event_task: asyncio.Task[None] | None = None
         self._poke_event = asyncio.Event()
         self._ax_event = asyncio.Event()
         self._change_event = asyncio.Event()
@@ -236,12 +238,14 @@ class ScreenWatcher:
         self._poke_event.set()
 
     async def start(self) -> None:
-        """Start the background visual and accessibility loops."""
+        """Start the background visual, accessibility, and Hyprland event loops."""
         if self._running:
             return
         self._running = True
         self._visual_task = asyncio.create_task(self._visual_loop(), name="tandem-visual-watcher")
         self._ax_task = asyncio.create_task(self._ax_loop(), name="tandem-ax-watcher")
+        if hyprland.socket_path(".socket2.sock") is not None:
+            self._event_task = asyncio.create_task(self._hypr_event_loop(), name="tandem-hypr-events")
 
     async def stop(self) -> None:
         """Stop all background capture tasks cleanly."""
@@ -249,13 +253,27 @@ class ScreenWatcher:
         self._poke_event.set()
         self._ax_event.set()
         self._change_event.set()
-        tasks = [t for t in (self._visual_task, self._ax_task) if t is not None]
+        tasks = [t for t in (self._visual_task, self._ax_task, self._event_task) if t is not None]
         self._visual_task = None
         self._ax_task = None
+        self._event_task = None
         for task in tasks:
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        await capture_daemon.close_default_client()
+
+    async def _hypr_event_loop(self) -> None:
+        """Wake visual perception immediately when Hyprland reports focus/workspace changes."""
+        while self._running:
+            with suppress(OSError, RuntimeError, ValueError):
+                async for _name, _payload in hyprland.watch_events():
+                    if not self._running:
+                        return
+                    self._windows_at = -1e9
+                    self.poke()
+            if self._running:
+                await asyncio.sleep(0.5)
 
     async def refresh_now(self, *, refresh_windows: bool = False) -> screen.Snapshot:
         """Capture one visual frame immediately without waiting for Cua accessibility."""

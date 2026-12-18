@@ -16,6 +16,7 @@ from freefall.safety.killswitch import KillSwitch
 from freefall.server.dispatch import WireGate, WireSink
 from freefall.server.session import Session
 from freefall.types import Frame
+from tandem import hyprland
 from tandem.intent import TARGETS, WEB_APPS
 
 
@@ -38,6 +39,11 @@ async def command_bytes(*args: str, stdin: bytes | None = None) -> bytes:
 
 
 async def command(*args: str) -> str:
+    if len(args) >= 3 and args[0] == "hyprctl" and hyprland.socket_path() is not None:
+        if len(args) == 3 and args[1] == "-j":
+            return await hyprland.send_raw(f"j/{args[2]}")
+        if args[1] == "dispatch":
+            return await hyprland.dispatch(" ".join(args[2:]))
     return (await command_bytes(*args)).decode().strip()
 
 
