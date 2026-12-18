@@ -39,7 +39,7 @@ def is_stop_transcript(text: str) -> bool:
 class SpeechEvent:
     """One incremental or completed speech observation."""
 
-    kind: Literal["onset", "partial", "final", "stop"]
+    kind: Literal["onset", "partial", "final", "empty", "stop"]
     text: str
     stt_ms: int
     utterance_id: int
@@ -253,3 +253,4 @@ async def speech_events(
             else:
                 # Clear the non-auto-resetting "Hearing speech" indicator on empty transcripts.
                 status(idle_status)
+                yield SpeechEvent("empty", "", stt_ms, utterance_id)

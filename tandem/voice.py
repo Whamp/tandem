@@ -27,6 +27,7 @@ from tandem.desktop import GoPlanner, assist
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
+from tandem.pi_planner import DEFAULT_PI_MODEL, DEFAULT_PI_THINKING, PiRpcPlanner
 from tandem.screen import preload_controls
 from tandem.speech import BatchTranscriberAdapter, StreamingTranscriber, speech_events
 from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner
@@ -419,6 +420,9 @@ class VoiceSession:
                 if event.kind == "onset":
                     await loop.on_speech_onset()
                     continue
+                if event.kind == "empty":
+                    loop.on_speech_empty()
+                    continue
                 if event.kind == "stop":
                     if replay:
                         print(json.dumps(dict(transcript=event.text, stt_ms=event.stt_ms, kind="stop")))
@@ -488,7 +492,15 @@ async def run_voice(args: argparse.Namespace) -> None:
                 )
         elif args.planner == "go" and use_continuous:
             loop_planner = StatelessStreamPlanner(GoPlanner())
-        planner = {"local": "", "terra": TERRA, "go": DEEPSEEK}[args.planner]
+        elif args.planner == "pi":
+            loop_planner = PiRpcPlanner(
+                model=getattr(args, "pi_model", DEFAULT_PI_MODEL),
+                thinking=getattr(args, "thinking", DEFAULT_PI_THINKING),
+                cwd=work,
+            )
+        planner = {"local": "", "terra": TERRA, "go": DEEPSEEK, "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL)}[
+            args.planner
+        ]
         session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status, loop_planner=loop_planner)
 
         task = asyncio.current_task()
@@ -517,10 +529,13 @@ async def run_voice(args: argparse.Namespace) -> None:
         finally:
             print("Listening off", flush=True)
             await session.service.close()
+            if isinstance(loop_planner, PiRpcPlanner):
+                await loop_planner.close()
             if warm:
                 warm.cancel()
                 await asyncio.gather(warm, return_exceptions=True)
-                await chatgpt.close_all()
+                if terra is not None or isinstance(loop_planner, PersistentTerraSession):
+                    await chatgpt.close_all()
 
 
 async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
@@ -591,9 +606,19 @@ def main() -> None:
     parser.add_argument("--live", action="store_true", help="Allow guarded desktop actions")
     parser.add_argument(
         "--planner",
-        choices=["local", "terra", "go"],
+        choices=["local", "terra", "go", "pi"],
         default="local",
         help="Optional planner for unresolved commands",
+    )
+    parser.add_argument(
+        "--pi-model",
+        default=DEFAULT_PI_MODEL,
+        help=f"Model ID for --planner pi (default: {DEFAULT_PI_MODEL})",
+    )
+    parser.add_argument(
+        "--thinking",
+        default=DEFAULT_PI_THINKING,
+        help=f"Thinking level for --planner pi (default: {DEFAULT_PI_THINKING})",
     )
     parser.add_argument(
         "--effort",

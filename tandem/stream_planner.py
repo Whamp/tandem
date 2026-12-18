@@ -60,6 +60,7 @@ class LoopPlanner(Protocol):
         *,
         system_prompt: str,
         frame: Frame | None = None,
+        extra_frames: tuple[Frame, ...] = (),
     ) -> AsyncGenerator[str, None]:
         """Yield command lines incrementally as they stream from the model."""
         ...
@@ -219,6 +220,7 @@ class PersistentTerraSession:
         *,
         system_prompt: str,
         frame: Frame | None = None,
+        extra_frames: tuple[Frame, ...] = (),
     ) -> AsyncGenerator[str, None]:
         """Run one turn on the persistent thread and yield each command line on newline."""
         client = await self._client()
@@ -226,6 +228,10 @@ class PersistentTerraSession:
 
         items: list[dict[str, Any]] = []
         sent_image = False
+        if self._thread_turns == 0 and extra_frames:
+            for prev in extra_frames:
+                if prev.jpeg and not prev.meta.get("password"):
+                    items.append({"type": "image", "url": prev.data_url()})
         if frame is not None and frame.jpeg and not frame.meta.get("password") and frame.jpeg != self._last_image_jpeg:
             items.append({"type": "image", "url": frame.data_url()})
             self._last_image_jpeg = frame.jpeg
@@ -372,19 +378,23 @@ class StatelessStreamPlanner:
         *,
         system_prompt: str,
         frame: Frame | None = None,
+        extra_frames: tuple[Frame, ...] = (),
     ) -> AsyncGenerator[str, None]:
         sent_image = False
-        images: tuple[Frame, ...] = ()
-        if (
-            self.supports_images
-            and frame is not None
-            and frame.jpeg
-            and not frame.meta.get("password")
-            and frame.jpeg != self._last_image_jpeg
-        ):
-            images = (frame,)
-            self._last_image_jpeg = frame.jpeg
-            sent_image = True
+        images_list: list[Frame] = []
+        if self.supports_images:
+            if not self._history and extra_frames:
+                images_list.extend(prev for prev in extra_frames if prev.jpeg and not prev.meta.get("password"))
+            if (
+                frame is not None
+                and frame.jpeg
+                and not frame.meta.get("password")
+                and frame.jpeg != self._last_image_jpeg
+            ):
+                images_list.append(frame)
+                self._last_image_jpeg = frame.jpeg
+                sent_image = True
+        images = tuple(images_list)
 
         self._history.append(Message("user", text))
         if len(self._history) > self.max_history_turns * 2:

@@ -27,6 +27,9 @@ ACTIVE_INTERVAL_S = 0.20
 IDLE_INTERVAL_S = 0.45
 AX_MIN_INTERVAL_S = 0.60
 WINDOWS_MIN_INTERVAL_S = 2.0
+PATCH_RADIUS_PX = 12
+PATCH_MEAN_DIFF_THRESHOLD = 14.0
+SIGNATURE_SIZE = (16, 9)
 
 
 def _same_window_geometry(a: dict[str, Any], b: dict[str, Any]) -> bool:
@@ -42,6 +45,108 @@ def _changed_rect(prior: Frame, data: bytes, width: int, height: int) -> list[in
         return []
     x, y, right, bottom = rect
     return [x, y, right - x, bottom - y]
+
+
+def pixel_patch_changed(
+    before: Frame,
+    after: Frame,
+    x: int,
+    y: int,
+    *,
+    radius: int = PATCH_RADIUS_PX,
+    threshold: float = PATCH_MEAN_DIFF_THRESHOLD,
+) -> bool:
+    """Return True if the screen patch around `(x, y)` changed materially between frames.
+
+    Used right before sending a coordinate click/drag to reject clicks when a popup,
+    menu, or moving form appeared after the model's screenshot.
+    """
+    if before is after or before.jpeg == after.jpeg:
+        return False
+    if not before.jpeg or not after.jpeg:
+        return False
+    if (before.width, before.height) != (after.width, after.height):
+        return True
+    left = max(0, x - radius)
+    top = max(0, y - radius)
+    right = min(before.width, x + radius + 1)
+    bottom = min(before.height, y + radius + 1)
+    if right <= left or bottom <= top:
+        return True
+    box = (left, top, right, bottom)
+    with Image.open(io.BytesIO(before.jpeg)) as old_img, Image.open(io.BytesIO(after.jpeg)) as new_img:
+        old_bytes = old_img.crop(box).convert("RGB").tobytes()
+        new_bytes = new_img.crop(box).convert("RGB").tobytes()
+    if not old_bytes:
+        return False
+    mean_diff = sum(abs(a - b) for a, b in zip(old_bytes, new_bytes)) / len(old_bytes)
+    return mean_diff >= threshold
+
+
+def frame_signature(jpeg: bytes) -> bytes:
+    """Compute a compact 16x9 grayscale thumbnail signature for visual-distinctness checks."""
+    if not jpeg:
+        return b""
+    with Image.open(io.BytesIO(jpeg)) as img:
+        return img.convert("L").resize(SIGNATURE_SIZE, Image.Resampling.BILINEAR).tobytes()
+
+
+@dataclass(frozen=True)
+class EarlierScreen:
+    """One distinct earlier screen retained for re-seeding a fresh/rotated planner thread."""
+
+    frame: Frame
+    app: str
+    signature: bytes
+
+
+class EarlierScreens:
+    """Keeps up to 3 visually distinct non-password screens across apps for context resets.
+
+    At most `from_other_apps` (2) from other apps plus `from_this_app` (1) distinct
+    earlier screen from the current app are returned, oldest first.
+    """
+
+    def __init__(self, *, limit: int = 6, from_other_apps: int = 2, from_this_app: int = 1) -> None:
+        self.limit = limit
+        self.from_other_apps = from_other_apps
+        self.from_this_app = from_this_app
+        self._last: EarlierScreen | None = None
+        self._saved: list[EarlierScreen] = []
+
+    @staticmethod
+    def _is_distinct(a: bytes, b: bytes) -> bool:
+        if len(a) != len(b) or not a:
+            return True
+        changed_cells = sum(1 for x, y in zip(a, b) if abs(x - y) > 12)
+        return changed_cells >= max(1, len(a) // 10)
+
+    def observe(self, frame: Frame, app: str) -> list[EarlierScreen]:
+        """Record the newest screen and return the distinct earlier screens worth re-sending."""
+        if not frame.jpeg or frame.meta.get("password"):
+            self._last = None
+            return []
+        sig = frame_signature(frame.jpeg)
+        if self._last is not None and (self._last.app != app or self._is_distinct(sig, self._last.signature)):
+            prev = self._last
+            self._saved = [
+                s for s in self._saved if not (s.app == prev.app and not self._is_distinct(s.signature, prev.signature))
+            ]
+            self._saved.append(prev)
+            if len(self._saved) > self.limit:
+                self._saved = self._saved[-self.limit :]
+        self._last = EarlierScreen(frame=frame, app=app, signature=sig)
+
+        others = [i for i, s in enumerate(self._saved) if s.app != app][-self.from_other_apps :]
+        own = [i for i, s in enumerate(self._saved) if s.app == app and self._is_distinct(sig, s.signature)][
+            -self.from_this_app :
+        ]
+        chosen = sorted(set(others + own))
+        return [self._saved[i] for i in chosen]
+
+    def clear(self) -> None:
+        self._last = None
+        self._saved.clear()
 
 
 @dataclass(frozen=True)

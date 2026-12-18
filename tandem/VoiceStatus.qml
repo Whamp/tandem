@@ -8,8 +8,8 @@ PanelWindow {
     id: panel
     anchors.top: true
     margins.top: 18
-    implicitWidth: contents.implicitWidth + 40
-    implicitHeight: Math.max(46, contents.implicitHeight + 22)
+    implicitWidth: Math.max(180, contentBox.implicitWidth + (expanded ? 40 : 40))
+    implicitHeight: Math.max(46, contentBox.implicitHeight + (expanded ? 28 : 22))
     color: "transparent"
     mask: Region {}
     exclusionMode: ExclusionMode.Ignore
@@ -20,7 +20,9 @@ PanelWindow {
     readonly property string idle: Quickshell.env("TANDEM_IDLE")
     property string message: "Starting…"
     readonly property bool hearing: message === "Hearing speech"
-    readonly property color accent: message.startsWith("Learning from you") ? "#ffac54" : hearing ? "#80c7ff" : "#76e8bd"
+    readonly property bool learning: message.startsWith("Learning from you")
+    readonly property bool expanded: !hearing && !learning && (message.indexOf("\n") !== -1 || message.length > 78)
+    readonly property color accent: learning ? "#ffac54" : hearing ? "#80c7ff" : "#76e8bd"
 
     FileView {
         id: status
@@ -39,64 +41,128 @@ PanelWindow {
 
     Timer {
         id: reset
-        interval: Math.max(2600, Math.min(12000, panel.message.length * 58))
+        interval: panel.expanded
+            ? Math.max(8000, Math.min(25000, panel.message.length * 70))
+            : Math.max(2600, Math.min(12000, panel.message.length * 58))
         onTriggered: panel.message = panel.idle
     }
 
     Rectangle {
         anchors.fill: parent
-        radius: 23
+        radius: panel.expanded ? 16 : 23
         color: "#171b26"
         border.width: 1
-        border.color: "#546072"
+        border.color: panel.expanded ? "#64748b" : "#546072"
 
-        Row {
-            id: contents
+        Item {
+            id: contentBox
             anchors.centerIn: parent
-            spacing: 12
+            implicitWidth: panel.expanded ? cardColumn.implicitWidth : pillRow.implicitWidth
+            implicitHeight: panel.expanded ? cardColumn.implicitHeight : pillRow.implicitHeight
+
             Row {
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 3
-                Repeater {
-                    model: [8, 16, 22, 13, 7]
-                    Rectangle {
-                        id: bar
-                        required property int modelData
-                        anchors.verticalCenter: parent.verticalCenter
-                        width: 3
-                        height: modelData
-                        radius: 2
-                        color: panel.accent
-                        SequentialAnimation on scale {
-                            running: panel.hearing
-                            loops: Animation.Infinite
-                            NumberAnimation { to: 0.5; duration: 130 + 6 * modelData }
-                            NumberAnimation { to: 1; duration: 180 }
-                            onRunningChanged: if (!running) bar.scale = 1
+                id: pillRow
+                visible: !panel.expanded
+                spacing: 12
+
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 3
+                    Repeater {
+                        model: [8, 16, 22, 13, 7]
+                        Rectangle {
+                            id: bar
+                            required property int modelData
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 3
+                            height: modelData
+                            radius: 2
+                            color: panel.accent
+                            SequentialAnimation on scale {
+                                running: panel.hearing
+                                loops: Animation.Infinite
+                                NumberAnimation { to: 0.5; duration: 130 + 6 * modelData }
+                                NumberAnimation { to: 1; duration: 180 }
+                                onRunningChanged: if (!running) bar.scale = 1
+                            }
                         }
                     }
                 }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Tandem"
+                    color: panel.accent
+                    font.pixelSize: 16
+                    font.weight: Font.DemiBold
+                }
+                Rectangle {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 1
+                    height: 16
+                    color: "#536073"
+                }
+                Text {
+                    text: panel.message
+                    textFormat: Text.PlainText
+                    width: Math.min(implicitWidth, 560)
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                    color: "#f1f4fc"
+                    font.pixelSize: 16
+                }
             }
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Tandem"
-                color: panel.accent
-                font.pixelSize: 16
-                font.weight: Font.DemiBold
-            }
-            Rectangle {
-                anchors.verticalCenter: parent.verticalCenter
-                width: 1; height: 16; color: "#536073"
-            }
-            Text {
-                text: panel.message
-                textFormat: Text.PlainText
-                width: Math.min(implicitWidth, 560)
-                wrapMode: Text.Wrap
-                maximumLineCount: 5
-                elide: Text.ElideRight
-                color: "#f1f4fc"
-                font.pixelSize: 16
+
+            Column {
+                id: cardColumn
+                visible: panel.expanded
+                spacing: 8
+                width: 580
+
+                Row {
+                    spacing: 8
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 3
+                        Repeater {
+                            model: [6, 12, 16, 10, 5]
+                            Rectangle {
+                                required property int modelData
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 3
+                                height: modelData
+                                radius: 2
+                                color: panel.accent
+                            }
+                        }
+                    }
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Tandem"
+                        color: panel.accent
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                }
+
+                Rectangle {
+                    width: parent.width
+                    height: 1
+                    color: "#334155"
+                }
+
+                Text {
+                    id: cardBody
+                    width: parent.width
+                    text: panel.message
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 14
+                    elide: Text.ElideRight
+                    lineHeight: 1.3
+                    color: "#f1f4fc"
+                    font.pixelSize: 15
+                }
             }
         }
     }

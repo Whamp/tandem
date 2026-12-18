@@ -35,7 +35,7 @@ from tandem import screen, t3
 from tandem.decisions import DecisionService, DesktopDecider
 from tandem.inputs import HeldInputs, execute_input
 from tandem.omarchy import ask_user
-from tandem.perception import ScreenWatcher
+from tandem.perception import EarlierScreens, ScreenWatcher, pixel_patch_changed
 from tandem.stream_planner import LoopPlanner
 
 WAKE_RE = re.compile(r"\b(?:hey|okay|ok)?\s*tandem\b", re.I)
@@ -208,9 +208,12 @@ class ContinuousLoop:
 
         self.watcher = watcher or ScreenWatcher(self.session, observe=observe)
         self.held = HeldInputs()
+        self._earlier = EarlierScreens()
 
         self._active_task: asyncio.Task[None] | None = None
         self._pending_speech: tuple[str, int, bool] | None = None
+        self._ticket: int = 0
+        self._speaking_hold: bool = False
         self._external_notes: list[str] = []
         self._last_interaction_at: float = -1e9
         self._last_user_request: str = ""
@@ -256,6 +259,8 @@ class ContinuousLoop:
 
     async def interrupt(self, *, reason: str = "interrupted") -> None:
         """Immediately interrupt any in-flight turn and release held inputs."""
+        self._ticket += 1
+        self._speaking_hold = False
         self._pending_speech = None
         await self.planner.interrupt()
         task = self._active_task
@@ -269,8 +274,16 @@ class ContinuousLoop:
         self.watcher.set_active(False)
 
     async def on_speech_onset(self) -> None:
-        """Refresh the hot frame on voice onset so perception is fresh before speech ends."""
+        """Hold outgoing input immediately if a task is running, and refresh the hot frame."""
         self.watcher.poke()
+        if self.active:
+            self._ticket += 1
+            self._speaking_hold = True
+            await self.planner.interrupt()
+
+    def on_speech_empty(self) -> None:
+        """Release a speech-onset hold when the utterance turned out to be empty noise."""
+        self._speaking_hold = False
 
     async def submit_speech(
         self,
@@ -282,9 +295,12 @@ class ContinuousLoop:
     ) -> None:
         """Feed a finalized utterance into the continuous loop, interrupting active work if needed."""
         text = transcript.strip()
+        self._speaking_hold = False
         if not text:
             return
 
+        self._ticket += 1
+        ticket = self._ticket
         was_warm = self.is_warm
         if self.active:
             # Mid-flight redirection: cancel current turn immediately and pivot on the same cached thread.
@@ -301,9 +317,11 @@ class ContinuousLoop:
             pending = self._pending_speech
             self._pending_speech = None
             if pending is not None:
-                self._active_task = asyncio.create_task(self._run_utterance(*pending, was_warm=True))
+                self._active_task = asyncio.create_task(self._run_utterance(*pending, was_warm=True, ticket=ticket))
         else:
-            self._active_task = asyncio.create_task(self._run_utterance(text, stt_ms, replay, was_warm=was_warm))
+            self._active_task = asyncio.create_task(
+                self._run_utterance(text, stt_ms, replay, was_warm=was_warm, ticket=ticket)
+            )
 
         if wait and self._active_task is not None:
             with suppress(asyncio.CancelledError):
@@ -406,6 +424,8 @@ class ContinuousLoop:
         gate: WireGate,
         record: dict[str, Any],
         context: str,
+        *,
+        ticket: int,
     ) -> tuple[_ExecutionReceipt, str | None, bool]:
         """Validate through WireGate and execute one command line.
 
@@ -439,8 +459,8 @@ class ContinuousLoop:
         if cmd.verb in {"inspect", "task", "note", "mark", "highlight", "el_point"}:
             return _ExecutionReceipt(raw_line, True, "ignored"), None, False
 
-        if self.stop.stopped:
-            return _ExecutionReceipt(raw_line, False, "stopped"), None, True
+        if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
+            return _ExecutionReceipt(raw_line, False, "interrupted: user speaking"), None, True
 
         frame = view.frame if view is not None else Frame(b"", 1, 1, self.session.clock.now())
         targets: list[dict[str, Any]] = []
@@ -483,8 +503,23 @@ class ContinuousLoop:
 
             if view is None:
                 raise RuntimeError("No active window snapshot")
+            if self._speaking_hold or ticket != self._ticket or self.stop.stopped:
+                raise RuntimeError("interrupted: user speaking")
             if cmd.verb != "release" and view.frame.seq < self.watcher.focus_since:
                 raise RuntimeError("Focus changed")
+            if cmd.verb in {"click", "double", "drag", "scroll"}:
+                latest = self.watcher.latest()
+                if latest is not None and latest.frame.seq > view.frame.seq:
+                    if latest.window.get("address") != view.window.get("address"):
+                        raise RuntimeError("Focus changed")
+                    px = cmd.args.get("x", cmd.args.get("x1"))
+                    py = cmd.args.get("y", cmd.args.get("y1"))
+                    if (
+                        isinstance(px, int)
+                        and isinstance(py, int)
+                        and pixel_patch_changed(view.frame, latest.frame, px, py)
+                    ):
+                        raise RuntimeError("stale_target: pixels changed under target")
 
             self.status("Working…")
             await execute_input(
@@ -513,7 +548,9 @@ class ContinuousLoop:
             step["action_ms"] = round((perf_counter() - t0) * 1000)
             return _ExecutionReceipt(cmd.raw, False, str(exc)), None, True
 
-    async def _run_utterance(self, transcript: str, stt_ms: int, replay: bool, *, was_warm: bool = False) -> None:
+    async def _run_utterance(
+        self, transcript: str, stt_ms: int, replay: bool, *, was_warm: bool = False, ticket: int = 0
+    ) -> None:
         voice_id = uuid4().hex
         started = perf_counter()
         record: dict[str, Any] = {
@@ -561,11 +598,17 @@ class ContinuousLoop:
             current_speech: str | None = transcript
 
             for tick in range(1, self.max_ticks + 1):
-                if self.stop.stopped:
-                    record["outcome"] = "stopped"
+                if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
+                    record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
                     return
 
                 view = self.watcher.latest() or view
+                fresh_thread = not self.planner.has_thread
+                earlier_frames: tuple[Frame, ...] = ()
+                if view is not None:
+                    earlier = self._earlier.observe(view.frame, str(view.window.get("class", "")))
+                    if fresh_thread and earlier:
+                        earlier_frames = tuple(item.frame for item in earlier)
                 prompt = self._format_tick_prompt(
                     speech=current_speech,
                     interrupted=False,
@@ -591,11 +634,12 @@ class ContinuousLoop:
                         prompt,
                         system_prompt=self._system_prompt,
                         frame=view.frame if view is not None else None,
+                        extra_frames=earlier_frames,
                     )
                 ) as line_stream:
                     async for line in line_stream:
-                        if self.stop.stopped:
-                            record["outcome"] = "stopped"
+                        if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
+                            record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
                             return
                         tick_lines.append(line)
                         if "first_action_ms" not in record and line.lower() != "noop":
@@ -606,6 +650,7 @@ class ContinuousLoop:
                             gate,
                             record,
                             transcript,
+                            ticket=ticket,
                         )
                         receipts.append(receipt)
                         if receipt.mutated:

@@ -19,7 +19,7 @@ from freefall.safety.killswitch import KillSwitch
 from freefall.server.session import Session
 from freefall.config import Config
 from freefall.types import Frame
-from tandem import audio_filter, continuous, perception, screen, speech, stream_planner, voice
+from tandem import audio_filter, continuous, perception, pi_planner, screen, speech, stream_planner, voice
 from tandem.decisions import DecisionService
 from tandem.t3 import T3Code
 
@@ -149,13 +149,22 @@ class ScriptedLoopPlanner:
         *,
         system_prompt: str,
         frame: Frame | None = None,
+        extra_frames: tuple[Frame, ...] = (),
     ) -> AsyncIterator[str]:
         sent_image = bool(
             frame is not None and frame.jpeg and not frame.meta.get("password") and frame.jpeg != self._last_jpeg
         )
         if sent_image and frame is not None:
             self._last_jpeg = frame.jpeg
-        self.calls.append({"text": text, "system_prompt": system_prompt, "frame": frame, "sent_image": sent_image})
+        self.calls.append(
+            {
+                "text": text,
+                "system_prompt": system_prompt,
+                "frame": frame,
+                "extra_frames": extra_frames,
+                "sent_image": sent_image,
+            }
+        )
         lines = self.turns.pop(0) if self.turns else ["noop"]
         self._turn_count += 1
         self.last_metrics = stream_planner.TurnMetrics(
@@ -689,7 +698,12 @@ def test_continuous_loop_mid_flight_redirection_interrupts_active_turn() -> None
 
         class SlowThenFastPlanner(ScriptedLoopPlanner):
             async def stream_turn(
-                self, text: str, *, system_prompt: str, frame: Frame | None = None
+                self,
+                text: str,
+                *,
+                system_prompt: str,
+                frame: Frame | None = None,
+                extra_frames: tuple[Frame, ...] = (),
             ) -> AsyncIterator[str]:
                 self.calls.append({"text": text})
                 if len(self.calls) == 1:
@@ -997,7 +1011,7 @@ def test_speech_events_ignores_single_frame_click_during_pause_and_resets_empty_
                 idle_status="Listening",
             )
         ]
-        assert [e.kind for e in events] == ["onset"]
+        assert [e.kind for e in events] == ["onset", "empty"]
         assert statuses == ["Hearing speech", "Listening"]
 
     asyncio.run(run_empty())
@@ -1036,3 +1050,239 @@ def test_parakeet_stream_transcriber_leases_fresh_stream_per_utterance() -> None
         assert tx.feed(b"\x00\x10" * 16) == "utterance 2"
         assert tx.finalize() == "utterance 2"
     assert opened == 2
+
+
+# ---------------------------------------------------------------------------
+# 6. Pre-Click Pixel Patch Guard, Speech-Onset Hold, EarlierScreens & PiRpcPlanner
+# ---------------------------------------------------------------------------
+
+
+def _image_with_box(base_color: str, box: tuple[int, int, int, int] | None = None, box_color: str = "red") -> bytes:
+    img = Image.new("RGB", (320, 200), base_color)
+    if box is not None:
+        from PIL import ImageDraw
+
+        ImageDraw.Draw(img).rectangle(box, fill=box_color)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=92)
+    return buf.getvalue()
+
+
+def test_pixel_patch_changed_detects_local_popup_and_ignores_distant_changes() -> None:
+    base = Frame(_image_with_box("white"), 320, 200, 1.0)
+    far_change = Frame(_image_with_box("white", (250, 150, 310, 195), "black"), 320, 200, 2.0)
+    near_popup = Frame(_image_with_box("white", (40, 40, 80, 80), "red"), 320, 200, 3.0)
+
+    assert perception.pixel_patch_changed(base, far_change, 60, 60) is False
+    assert perception.pixel_patch_changed(base, near_popup, 60, 60) is True
+
+
+def test_earlier_screens_keeps_distinct_apps_and_excludes_password_windows() -> None:
+    memory = perception.EarlierScreens()
+    f_cal = Frame(_image_with_box("white", (0, 0, 160, 200), "blue"), 320, 200, 1.0)
+    f_mail = Frame(_image_with_box("black", (0, 0, 320, 100), "green"), 320, 200, 2.0)
+    f_pw = Frame(_image_with_box("red"), 320, 200, 3.0, meta={"password": True})
+    f_t3 = Frame(_image_with_box("yellow"), 320, 200, 4.0)
+
+    assert memory.observe(f_cal, "calendar") == []
+    assert [s.app for s in memory.observe(f_mail, "mail")] == ["calendar"]
+    assert memory.observe(f_pw, "login") == []
+    earlier = memory.observe(f_t3, "t3")
+    assert [s.app for s in earlier] == ["calendar"]  # password frame excluded, prior distinct app retained
+
+
+def test_continuous_loop_drops_click_and_reply_when_target_pixels_change() -> None:
+    async def run() -> None:
+        base_jpg = _image_with_box("white")
+        popup_jpg = _image_with_box("white", (40, 40, 80, 80), "red")
+
+        class PopupMidStreamPlanner(ScriptedLoopPlanner):
+            def __init__(self, watcher: perception.ScreenWatcher) -> None:
+                super().__init__([])
+                self.watcher = watcher
+
+            async def stream_turn(
+                self,
+                text: str,
+                *,
+                system_prompt: str,
+                frame: Frame | None = None,
+                extra_frames: tuple[Frame, ...] = (),
+            ) -> AsyncIterator[str]:
+                self.calls.append({"text": text})
+                if len(self.calls) == 1:
+                    # Simulate a surprise popup appearing right over (60, 60) before line 1 executes!
+                    current = self.watcher.latest()
+                    assert current is not None
+                    new_frame = Frame(popup_jpg, 320, 200, 2.0)
+                    self.watcher.session.ring.push(new_frame)
+                    self.watcher._view = screen.Snapshot(current.window, new_frame, current.table, current.tokens)
+                    yield "click 60 60"
+                    yield 'type "should not run"'
+                else:
+                    yield 'done "Adapted after popup"'
+
+        traces: list[dict[str, Any]] = []
+        loop = continuous.ContinuousLoop(
+            planner=ScriptedLoopPlanner([]),
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            on_trace=lambda _vid, rec: traces.append(rec),
+            require_addressed_when_cold=False,
+        )
+        planner = PopupMidStreamPlanner(loop.watcher)
+        loop.planner = planner
+
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=(base_jpg, (320, 200)))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Click the button", wait=True)
+                posted.assert_not_awaited()
+                assert len(planner.calls) == 2
+                assert "pixels changed under target" in planner.calls[1]["text"]
+                assert traces[-1]["outcome"] == "done"
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_holds_input_immediately_on_speech_onset() -> None:
+    async def run() -> None:
+        gate_release = asyncio.Event()
+        turn_started = asyncio.Event()
+
+        class PausingPlanner(ScriptedLoopPlanner):
+            async def stream_turn(
+                self,
+                text: str,
+                *,
+                system_prompt: str,
+                frame: Frame | None = None,
+                extra_frames: tuple[Frame, ...] = (),
+            ) -> AsyncIterator[str]:
+                turn_started.set()
+                await gate_release.wait()
+                yield "click 60 60"
+
+        planner = PausingPlanner([])
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            require_addressed_when_cold=False,
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg("white"))),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Click there", wait=False)
+                await asyncio.wait_for(turn_started.wait(), timeout=1.0)
+                # User starts speaking ("Wait, stop...") -> hold fires BEFORE the click can land!
+                await loop.on_speech_onset()
+                gate_release.set()
+                if loop._active_task is not None:
+                    await loop._active_task
+                posted.assert_not_awaited()
+                assert planner.interrupted >= 1
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_pi_rpc_planner_streams_lines_elides_images_and_tracks_cache() -> None:
+    class FakePiTransport:
+        def __init__(self, scripts: list[list[dict[str, Any]]]) -> None:
+            self.scripts = list(scripts)
+            self.sent: list[dict[str, Any]] = []
+            self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+        async def start(self) -> None:
+            return None
+
+        async def send(self, payload: dict[str, Any]) -> None:
+            self.sent.append(payload)
+            if payload.get("type") == "prompt":
+                await self._queue.put(
+                    {
+                        "id": payload["id"],
+                        "type": "response",
+                        "command": "prompt",
+                        "success": True,
+                        "data": {"disposition": "started"},
+                    }
+                )
+                for ev in self.scripts.pop(0) if self.scripts else []:
+                    await self._queue.put(ev)
+            elif payload.get("type") == "abort":
+                await self._queue.put({"id": payload["id"], "type": "response", "command": "abort", "success": True})
+
+        async def recv(self) -> dict[str, Any] | None:
+            return await self._queue.get()
+
+        async def close(self) -> None:
+            await self._queue.put(None)
+
+        def stderr_tail(self) -> str:
+            return ""
+
+    async def run() -> None:
+        scripts = [
+            [
+                {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "press w\nclick "}},
+                {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "120 80\n"}},
+                {
+                    "type": "message_end",
+                    "message": {"usage": {"input": 950, "cacheRead": 0, "output": 11}},
+                },
+                {"type": "agent_settled"},
+            ],
+            [
+                {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": 'done "Week"'}},
+                {
+                    "type": "message_end",
+                    "message": {"usage": {"input": 40, "cacheRead": 950, "output": 5}},
+                },
+                {"type": "agent_settled"},
+            ],
+        ]
+        transport = FakePiTransport(scripts)
+        planner = pi_planner.PiRpcPlanner(
+            model="zai/glm-5.3-flash",
+            thinking="off",
+            transport_factory=lambda _argv, _cwd: transport,
+        )
+        jpg, (w, h) = make_jpeg("white")
+        frame = Frame(jpg, w, h, 1.0)
+        try:
+            lines1 = [line async for line in planner.stream_turn("Show week", system_prompt="SYS", frame=frame)]
+            assert lines1 == ["press w", "click 120 80"]
+            assert planner.last_metrics.sent_image is True
+            assert planner.last_metrics.input_tokens == 950
+
+            lines2 = [line async for line in planner.stream_turn("Next", system_prompt="SYS", frame=frame)]
+            assert lines2 == ['done "Week"']
+            assert planner.last_metrics.sent_image is False
+            assert planner.last_metrics.cached_tokens == 950
+            assert "images" in transport.sent[0]
+            assert "images" not in transport.sent[1]
+        finally:
+            await planner.close()
+
+    asyncio.run(run())

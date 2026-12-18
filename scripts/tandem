@@ -20,7 +20,7 @@ on) shift ;;
     echo "tandem calibrate [--script|--no-save]"
     echo "tandem flag [note]"
     echo "tandem teach [topic|--discard]"
-    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|terra]"
+    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|terra|pi] [--pi-model MODEL]"
     exit 2
     ;;
 esac
