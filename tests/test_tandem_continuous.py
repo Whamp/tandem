@@ -19,7 +19,7 @@ from freefall.safety.killswitch import KillSwitch
 from freefall.server.session import Session
 from freefall.config import Config
 from freefall.types import Frame
-from tandem import continuous, perception, screen, speech, stream_planner, voice
+from tandem import audio_filter, continuous, perception, screen, speech, stream_planner, voice
 from tandem.decisions import DecisionService
 from tandem.t3 import T3Code
 
@@ -902,3 +902,137 @@ def test_coordinate_click_over_delete_button_still_requires_confirmation() -> No
                 await loop.stop_all()
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# 5. Audio Front-End & Pause Detection (tandem/audio_filter.py, tandem/speech.py)
+# ---------------------------------------------------------------------------
+
+
+def test_highpass_attenuates_60hz_fan_hum_and_preserves_voice_band() -> None:
+    import math
+    from array import array
+
+    def sine_pcm(freq_hz: float, n_samples: int = 8000, amp: float = 0.25) -> bytes:
+        return array(
+            "h",
+            (round(amp * 32767 * math.sin(2.0 * math.pi * freq_hz * i / 16000.0)) for i in range(n_samples)),
+        ).tobytes()
+
+    hpf_hum = audio_filter.HighPassFilter(cutoff_hz=120.0)
+    # Feed in 32 ms chunks; measure after settle.
+    hum_pcm = sine_pcm(60.0)
+    hum_rms = 0.0
+    for i in range(0, len(hum_pcm), speech.CHUNK_BYTES):
+        _, hum_rms = hpf_hum.process(hum_pcm[i : i + speech.CHUNK_BYTES])
+
+    hpf_voice = audio_filter.HighPassFilter(cutoff_hz=120.0)
+    voice_pcm = sine_pcm(1000.0)
+    voice_rms = 0.0
+    for i in range(0, len(voice_pcm), speech.CHUNK_BYTES):
+        _, voice_rms = hpf_voice.process(voice_pcm[i : i + speech.CHUNK_BYTES])
+
+    expected_rms = 0.25 / math.sqrt(2.0)
+    attenuation_db = 20.0 * math.log10(expected_rms / max(hum_rms, 1e-9))
+    voice_loss_db = abs(20.0 * math.log10(expected_rms / max(voice_rms, 1e-9)))
+    assert attenuation_db > 18.0
+    assert voice_loss_db < 0.5
+
+
+def test_adaptive_voice_gate_tracks_ramping_fan_noise_and_rejects_floor_blips() -> None:
+    gate = audio_filter.AdaptiveVoiceGate()
+    # Warm up on steady fan noise (-43 dBFS ~ 0.007 RMS).
+    for _ in range(20):
+        assert gate.evaluate(0.02, 0.007, active=False) is False
+    # Borderline VAD at fan floor energy does not trigger onset.
+    assert gate.evaluate(0.60, 0.0075, active=False) is False
+    # Real speech (+8 dB above fan floor) triggers onset and stays active.
+    assert gate.evaluate(0.60, 0.018, active=False) is True
+    assert gate.evaluate(0.50, 0.014, active=True) is True
+    # When speaker stops and energy drops back to fan floor, speech ends cleanly.
+    assert gate.evaluate(0.50, 0.0072, active=True) is False
+
+
+def test_speech_events_ignores_single_frame_click_during_pause_and_resets_empty_hearing() -> None:
+    voiced_chunk = b"\x00\x20" * (speech.CHUNK_BYTES // 2)
+    silent_chunk = bytes(speech.CHUNK_BYTES)
+
+    async def audio_with_click_in_pause() -> AsyncIterator[bytes]:
+        for _ in range(6):
+            yield voiced_chunk
+        # 4 silent frames, 1 isolated click blip, 4 silent frames -> still finishes in 9 frames!
+        for _ in range(4):
+            yield silent_chunk
+        yield voiced_chunk
+        for _ in range(4):
+            yield silent_chunk
+
+    async def run_click() -> None:
+        statuses: list[str] = []
+        tx = speech.BatchTranscriberAdapter(lambda _pcm: "Show my week")
+        events = [
+            e
+            async for e in speech.speech_events(
+                audio_with_click_in_pause(),
+                tx,
+                voiced=lambda c: c == voiced_chunk,
+                status=statuses.append,
+            )
+        ]
+        assert [e.kind for e in events] == ["onset", "final"]
+        assert events[-1].text == "Show my week"
+
+    asyncio.run(run_click())
+
+    async def run_empty() -> None:
+        statuses: list[str] = []
+        tx = speech.BatchTranscriberAdapter(lambda _pcm: "")
+        events = [
+            e
+            async for e in speech.speech_events(
+                audio_with_click_in_pause(),
+                tx,
+                voiced=lambda c: c == voiced_chunk,
+                status=statuses.append,
+                idle_status="Listening",
+            )
+        ]
+        assert [e.kind for e in events] == ["onset"]
+        assert statuses == ["Hearing speech", "Listening"]
+
+    asyncio.run(run_empty())
+
+
+def test_parakeet_stream_transcriber_leases_fresh_stream_per_utterance() -> None:
+    opened = 0
+
+    class OneShotStream:
+        def __init__(self, idx: int) -> None:
+            self.idx = idx
+            self.closed = False
+            self.chunks = 0
+
+        def feed(self, pcm: Any) -> None:
+            assert not self.closed, "stream has been reset"
+            self.chunks += 1
+
+        def finalize(self) -> None:
+            assert not self.closed, "stream has been reset"
+
+        def reset(self) -> None:
+            self.closed = True
+
+        def text(self) -> Any:
+            return type("T", (), {"full": f"utterance {self.idx}"})()
+
+    def factory() -> OneShotStream:
+        nonlocal opened
+        opened += 1
+        return OneShotStream(opened)
+
+    with speech.ParakeetStreamTranscriber(factory) as tx:
+        assert tx.feed(b"\x00\x10" * 16) == "utterance 1"
+        assert tx.finalize() == "utterance 1"
+        assert tx.feed(b"\x00\x10" * 16) == "utterance 2"
+        assert tx.finalize() == "utterance 2"
+    assert opened == 2

@@ -20,6 +20,7 @@ from freefall.audio.sources import read_wav
 from freefall.audio.utterance import is_stop
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
+from tandem.audio_filter import AdaptiveVoiceGate, HighPassFilter
 from tandem.continuous import ContinuousLoop
 from tandem.decisions import DecisionService
 from tandem.desktop import GoPlanner, assist
@@ -344,6 +345,7 @@ class VoiceSession:
         *,
         voiced: Callable[[bytes], bool],
         replay: bool,
+        preprocess: Callable[[bytes], bytes] | None = None,
     ) -> None:
         """Run the unified continuous perception and execution loop over streaming speech."""
         assert self.loop_planner is not None
@@ -401,9 +403,17 @@ class VoiceSession:
         if teacher:
             teacher.interrupt = interrupt_for_teacher
 
+        idle = "Listening" if self.live else "Listening · dry run"
         await loop.start()
         try:
-            async for event in speech_events(chunks, transcriber, voiced=voiced, status=hearing):
+            async for event in speech_events(
+                chunks,
+                transcriber,
+                voiced=voiced,
+                status=hearing,
+                idle_status=idle,
+                preprocess=preprocess,
+            ):
                 if event.kind == "onset":
                     await loop.on_speech_onset()
                     continue
@@ -417,6 +427,7 @@ class VoiceSession:
                     continue
                 # Finalized utterance.
                 if teacher and teacher.generation != onset_gen:
+                    self.status(idle)
                     continue
                 transcript = event.text
                 text = normalize_voice(transcript)
@@ -432,6 +443,7 @@ class VoiceSession:
                     teacher.toggle(transcript)
                     continue
                 if not text:
+                    self.status(idle)
                     continue
                 # Fast local app/workspace switching while keeping the continuous loop's memory in sync.
                 actions = navigation_plan(text, self.names)
@@ -521,9 +533,26 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
         detector.vad_session(n_threads=1) as vad,
         session.teacher.shortcuts() if session.teacher else nullcontext(),
     ):
+        hpf = HighPassFilter()
+        gate = AdaptiveVoiceGate()
+        last_rms = 0.0
+        speaking_active = False
+
+        def preprocess(pcm: bytes) -> bytes:
+            nonlocal last_rms
+            filtered, last_rms = hpf.process(pcm)
+            return filtered
 
         def voiced(pcm: bytes) -> bool:
-            return vad.stream_feed(samples(pcm)).probs[0] >= 0.5
+            nonlocal speaking_active
+            prob = float(vad.stream_feed(samples(pcm)).probs[0])
+            speaking_active = gate.evaluate(prob, last_rms, active=speaking_active)
+            return speaking_active
+
+        def legacy_voiced(pcm: bytes) -> bool:
+            filtered, rms = hpf.process(pcm)
+            prob = float(vad.stream_feed(samples(filtered)).probs[0])
+            return gate.evaluate(prob, rms, active=False)
 
         def transcribe(pcm: bytes) -> str:
             return speech.run(samples(pcm)).text.strip()
@@ -535,12 +564,13 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
             if session.loop_planner is not None:
                 if model.capabilities.supports_streaming:
                     opts = transcribe_cpp.ParakeetBufferedStreamOptions(chunk_ms=160, right_ms=80)
-                    with speech.stream(family=opts) as stream:
+                    with ParakeetStreamTranscriber(lambda: speech.stream(family=opts)) as transcriber:
                         await session.listen_continuous(
                             chunks,
-                            ParakeetStreamTranscriber(stream),
+                            transcriber,
                             voiced=voiced,
                             replay=bool(wav),
+                            preprocess=preprocess,
                         )
                 else:
                     await session.listen_continuous(
@@ -548,12 +578,13 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
                         BatchTranscriberAdapter(transcribe),
                         voiced=voiced,
                         replay=bool(wav),
+                        preprocess=preprocess,
                     )
             else:
                 await session.listen(
                     chunks,
                     transcribe,
-                    voiced=voiced,
+                    voiced=legacy_voiced,
                     replay=bool(wav),
                     preload=bool(session.live and session.planner and not wav),
                 )

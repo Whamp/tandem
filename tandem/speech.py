@@ -73,27 +73,50 @@ class _ParakeetStreamLike(Protocol):
 
 
 class ParakeetStreamTranscriber:
-    """Wraps a transcribe_cpp Parakeet buffered stream for low-latency partials."""
+    """Leases a fresh transcribe_cpp Parakeet buffered stream per utterance.
 
-    def __init__(self, stream: _ParakeetStreamLike) -> None:
-        self._stream = stream
+    In transcribe_cpp, `Stream.reset()` releases the session's stream lease
+    permanently, so each utterance opens a new stream via `open_stream`.
+    """
+
+    def __init__(self, open_stream: Callable[[], _ParakeetStreamLike]) -> None:
+        self._open_stream = open_stream
+        self._stream: _ParakeetStreamLike | None = None
+
+    def __enter__(self) -> ParakeetStreamTranscriber:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.reset()
+
+    def _active(self) -> _ParakeetStreamLike:
+        if self._stream is None:
+            self._stream = self._open_stream()
+        return self._stream
 
     def feed(self, pcm: bytes) -> str:
+        stream = self._active()
         if pcm:
-            self._stream.feed(pcm16_to_float(pcm))
-        return str(self._stream.text().full).strip()
+            stream.feed(pcm16_to_float(pcm))
+        return str(stream.text().full).strip()
 
     def finalize(self, tail: bytes = b"") -> str:
+        stream = self._stream
+        if stream is None and not tail:
+            return ""
         try:
+            stream = self._active()
             if tail:
-                self._stream.feed(pcm16_to_float(tail))
-            self._stream.finalize()
-            return str(self._stream.text().full).strip()
+                stream.feed(pcm16_to_float(tail))
+            stream.finalize()
+            return str(stream.text().full).strip()
         finally:
-            self._stream.reset()
+            self.reset()
 
     def reset(self) -> None:
-        self._stream.reset()
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            stream.reset()
 
 
 class BatchTranscriberAdapter:
@@ -124,8 +147,10 @@ async def speech_events(
     *,
     voiced: Callable[[bytes], bool],
     status: Callable[[str], None] = lambda _: None,
+    idle_status: str = "Listening",
     pause_frames: int = DEFAULT_PAUSE_FRAMES,
     feed_frames: int = DEFAULT_FEED_FRAMES,
+    preprocess: Callable[[bytes], bytes] | None = None,
 ) -> AsyncIterator[SpeechEvent]:
     """Yield onset, live partial, final, and immediate stop events from raw PCM chunks."""
     lead: deque[bytes] = deque(maxlen=10)
@@ -134,11 +159,13 @@ async def speech_events(
     active = False
     consecutive = 0
     quiet = 0
+    resume_voiced = 0
     utterance_id = 0
     last_partial = ""
     feed_bytes = max(CHUNK_BYTES, feed_frames * CHUNK_BYTES)
 
-    async for chunk in chunks:
+    async for raw_chunk in chunks:
+        chunk = preprocess(raw_chunk) if preprocess is not None else raw_chunk
         speaking = voiced(chunk)
         if not active:
             lead.append(chunk)
@@ -154,6 +181,7 @@ async def speech_events(
                 total_bytes = len(initial)
                 consecutive = 0
                 quiet = 0
+                resume_voiced = 0
                 status("Hearing speech")
                 yield SpeechEvent("onset", "", 0, utterance_id)
             continue
@@ -161,7 +189,22 @@ async def speech_events(
         if total_bytes < MAX_UTTERANCE_BYTES:
             pending.extend(chunk)
             total_bytes += len(chunk)
-        quiet = 0 if speaking else quiet + 1
+
+        if speaking:
+            if quiet == 0:
+                resume_voiced = 0
+            else:
+                # Require two consecutive voiced frames to cancel an in-progress pause
+                # so a single 32 ms desk click, breath, or fan gust does not stall speech-end.
+                resume_voiced += 1
+                if resume_voiced >= 2:
+                    quiet = 0
+                    resume_voiced = 0
+                else:
+                    quiet += 1
+        else:
+            resume_voiced = 0
+            quiet += 1
 
         if len(pending) >= feed_bytes and quiet < pause_frames:
             slice_bytes = bytes(pending)
@@ -184,6 +227,7 @@ async def speech_events(
             tail = bytes(pending)
             pending.clear()
             active = False
+            resume_voiced = 0
             overflowed = total_bytes >= MAX_UTTERANCE_BYTES
             total_bytes = 0
             if overflowed:
@@ -198,3 +242,6 @@ async def speech_events(
                 return
             if final_text:
                 yield SpeechEvent("final", final_text, stt_ms, utterance_id)
+            else:
+                # Clear the non-auto-resetting "Hearing speech" indicator on empty transcripts.
+                status(idle_status)
