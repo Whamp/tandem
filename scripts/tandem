@@ -4,6 +4,7 @@ set -eu
 root=$(dirname "$(dirname "$(readlink -f "$0")")")
 unit=tandem-voice.service
 case ${1:-} in
+calibrate) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.calibrate "$@" ;;
 teach) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.teaching "$@" ;;
 flag) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.feedback "$@" ;;
 status) exec systemctl --user is-active "$unit" ;;
@@ -16,6 +17,7 @@ toggle)
     ;;
 on) shift ;;
 *)
+    echo "tandem calibrate [--script|--no-save]"
     echo "tandem flag [note]"
     echo "tandem teach [topic|--discard]"
     echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|terra]"

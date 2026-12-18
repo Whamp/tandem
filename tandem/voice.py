@@ -20,7 +20,7 @@ from freefall.audio.sources import read_wav
 from freefall.audio.utterance import is_stop
 from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
-from tandem.audio_filter import AdaptiveVoiceGate, HighPassFilter
+from tandem.calibrate import build_frontend, load_audio_profile
 from tandem.continuous import ContinuousLoop
 from tandem.decisions import DecisionService
 from tandem.desktop import GoPlanner, assist
@@ -346,6 +346,7 @@ class VoiceSession:
         voiced: Callable[[bytes], bool],
         replay: bool,
         preprocess: Callable[[bytes], bytes] | None = None,
+        pause_frames: int | None = None,
     ) -> None:
         """Run the unified continuous perception and execution loop over streaming speech."""
         assert self.loop_planner is not None
@@ -404,16 +405,17 @@ class VoiceSession:
             teacher.interrupt = interrupt_for_teacher
 
         idle = "Listening" if self.live else "Listening · dry run"
+        speech_kwargs: dict[str, Any] = dict(
+            voiced=voiced,
+            status=hearing,
+            idle_status=idle,
+            preprocess=preprocess,
+        )
+        if pause_frames is not None:
+            speech_kwargs["pause_frames"] = pause_frames
         await loop.start()
         try:
-            async for event in speech_events(
-                chunks,
-                transcriber,
-                voiced=voiced,
-                status=hearing,
-                idle_status=idle,
-                preprocess=preprocess,
-            ):
+            async for event in speech_events(chunks, transcriber, **speech_kwargs):
                 if event.kind == "onset":
                     await loop.on_speech_onset()
                     continue
@@ -533,8 +535,8 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
         detector.vad_session(n_threads=1) as vad,
         session.teacher.shortcuts() if session.teacher else nullcontext(),
     ):
-        hpf = HighPassFilter()
-        gate = AdaptiveVoiceGate()
+        profile = load_audio_profile()
+        hpf, gate = build_frontend(profile)
         last_rms = 0.0
         speaking_active = False
 
@@ -571,6 +573,7 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
                             voiced=voiced,
                             replay=bool(wav),
                             preprocess=preprocess,
+                            pause_frames=profile.pause_frames,
                         )
                 else:
                     await session.listen_continuous(
@@ -579,6 +582,7 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
                         voiced=voiced,
                         replay=bool(wav),
                         preprocess=preprocess,
+                        pause_frames=profile.pause_frames,
                     )
             else:
                 await session.listen(
