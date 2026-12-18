@@ -14,7 +14,7 @@ import pytest
 from freefall.commands import Command, parse_line
 from freefall.safety.gate import SafetyGate
 from freefall.safety.killswitch import KillSwitch
-from tandem import mcp_client, native_browser, native_signal, onboard, t3
+from tandem import mcp_client, native_browser, native_executor, native_signal, onboard, t3
 from tandem.native_hub import NativeHub
 
 
@@ -41,6 +41,12 @@ def test_safety_gate_classifies_browser_messages_and_signal() -> None:
         'native "signal contacts Alex"',
         'native "signal groups"',
         'native "signal recent"',
+        'native "executor status"',
+        'native "executor tools"',
+        'native "executor search"',
+        'native "executor search unraid"',
+        'native "executor describe tools.unraid.get_array_status"',
+        'native "exec search exa"',
     ]
     for raw in allow_lines:
         cmd = parse_line(raw)
@@ -59,6 +65,10 @@ def test_safety_gate_classifies_browser_messages_and_signal() -> None:
         'native "messages unmute M1"',
         'native "sms archive M1"',
         'native "signal send S1 On my way"',
+        'native "executor call tools.unraid.get_array_status {}"',
+        'native "executor run return await tools.unraid.get_array_status({});"',
+        'native "exec call tools.exa.web_search_exa {}"',
+        'native "exec run return 1;"',
     ]
     for raw in confirm_lines:
         cmd = parse_line(raw)
@@ -73,6 +83,8 @@ def test_safety_gate_classifies_browser_messages_and_signal() -> None:
         'native "messages delete M1"',
         'native "signal delete S1"',
         'native "signal link Tandem"',
+        'native "executor eval 1+1"',
+        'native "executor delete app"',
     ]
     for raw in deny_lines:
         cmd = parse_line(raw)
@@ -428,5 +440,65 @@ def test_onboard_scan_sanitizes_secrets_classifies_apps_and_writes_fail_closed_m
         text = onboard.format_report(report)
         assert "Tandem Onboarding Scan" in text
         await hub.close()
+
+    asyncio.run(run())
+
+
+def test_executor_provider_discovery_reads_confirmations_and_dedup(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    (home / ".pi/agent").mkdir(parents=True)
+    (home / ".pi/agent/mcp.json").write_text(
+        json.dumps({"mcpServers": {"executor": {"url": "https://executor.example.ts.net/mcp/"}}})
+    )
+    assert native_executor.discover_executor_url(home=home) == "https://executor.example.ts.net/mcp"
+
+    tok = tmp_path / "executor-oauth.json"
+    prov = native_executor.ExecutorProvider(url="https://executor.example.ts.net/mcp", token_path=tok)
+    assert prov.available() is False
+    tok.write_text(json.dumps({"tokens": {"access_token": "tok-1", "token_type": "Bearer"}}))
+    assert prov.available() is True
+
+    fake_mcp = AsyncMock()
+    fake_mcp.list_tools.return_value = ["search", "describe", "call", "execute"]
+    fake_mcp.call_tool.side_effect = [
+        {"items": [{"path": "tools.unraid.get_array_status", "description": "Array status"}], "namespaces": []},
+        {"items": [{"path": "tools.unraid.get_array_status", "schema": {}}]},
+        {"status": "completed", "execution": {"ok": True, "value": {"state": "STARTED"}}},
+        {"status": "completed", "execution": {"ok": True, "value": {"state": "STARTED"}}},
+    ]
+    prov._mcp = fake_mcp
+    stop = KillSwitch()
+
+    async def run() -> None:
+        st = await prov.execute("executor status", stop)
+        assert st["connected"] is True and st["tools"] == ["search", "describe", "call", "execute"]
+
+        found = await prov.execute("executor search unraid", stop)
+        assert found["query"] == "unraid"
+        assert found["items"] == [{"path": "tools.unraid.get_array_status", "description": "Array status"}]
+        fake_mcp.call_tool.assert_any_call("search", {"limit": 10, "query": "unraid"})
+
+        desc = await prov.execute("executor describe tools.unraid.get_array_status", stop)
+        assert desc["paths"] == ["tools.unraid.get_array_status"]
+        fake_mcp.call_tool.assert_any_call("describe", {"paths": ["tools.unraid.get_array_status"]})
+
+        call_conf = prov.confirmation("executor call tools.unraid.get_array_status {}")
+        assert call_conf is not None and "get_array_status" in call_conf
+        called = await prov.execute("executor call tools.unraid.get_array_status {}", stop)
+        assert called["called"] == "tools.unraid.get_array_status"
+        with pytest.raises(ValueError, match="Repeated"):
+            await prov.execute("executor call tools.unraid.get_array_status {}", stop)
+
+        code = "return await tools.unraid.get_array_status({});"
+        conf = prov.confirmation(f"executor run {code}")
+        assert conf is not None and "get_array_status" in conf
+
+        ran = await prov.execute(f"executor run {code}", stop)
+        assert ran["executed"] is True
+        with pytest.raises(ValueError, match="Repeated"):
+            await prov.execute(f"executor run {code}", stop)
+
+        with pytest.raises(ValueError, match="tool paths"):
+            await prov.execute("executor describe", stop)
 
     asyncio.run(run())

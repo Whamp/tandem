@@ -16,6 +16,7 @@ from typing import Any, Protocol
 from tandem import t3
 from tandem.native_apps import CalendarProvider, DoneProvider, EmailProvider, SpotifyProvider
 from tandem.native_browser import BrowseBridge, BrowserProvider, MessagesProvider
+from tandem.native_executor import ExecutorProvider
 from tandem.native_signal import SignalProvider
 
 
@@ -83,6 +84,7 @@ class NativeHub:
                 BrowserProvider(bridge=self._browse_bridge),
                 MessagesProvider(bridge=self._browse_bridge),
                 SignalProvider(),
+                ExecutorProvider(),
             ]
         )
         self._by_key: dict[str, NativeProvider] = {}
@@ -118,6 +120,8 @@ class NativeHub:
             "messages": "Checking Messages…",
             "sms": "Checking Messages…",
             "signal": "Checking Signal…",
+            "executor": "Checking Executor…",
+            "exec": "Checking Executor…",
         }
         return labels.get(prefix, f"Running {prefix}…")
 

@@ -447,6 +447,8 @@ def parse_line(
                     "messages ",
                     "sms ",
                     "signal ",
+                    "executor ",
+                    "exec ",
                 )
             )
             and text.isprintable()

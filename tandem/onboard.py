@@ -54,6 +54,7 @@ _MCP_BUILTIN_MAP: dict[str, str] = {
     "t3-code": "t3",
     "msgvault": "email",
     "browse": "browser",
+    "executor": "executor",
 }
 
 
@@ -452,6 +453,16 @@ def build_plan(
                 app="t3",
                 summary="T3 Code local MCP server detected",
                 next_step="Run `python -m tandem.t3 auth` to complete one-time OAuth consent.",
+            )
+        )
+
+    if "executor" not in connected_names and any(m.name == "executor" for m in mcp_servers):
+        plan.append(
+            OnboardingAction(
+                tier="needs_setup",
+                app="executor",
+                summary="Executor V2 MCP hub detected (aggregates local/cloud MCP servers behind one OAuth login)",
+                next_step="Run `python -m tandem.native_executor auth` to complete one-time OAuth consent.",
             )
         )
 

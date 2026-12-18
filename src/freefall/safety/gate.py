@@ -1505,6 +1505,17 @@ class SafetyGate:
                 ("signal contacts ", "signal groups ", "signal recent ")
             ):
                 return Verdict("allow", "read Signal state")
+            if text.startswith(("executor run ", "executor call ", "exec run ", "exec call ")):
+                return self.text_rules(text) or Verdict("confirm", "run an action in Executor MCP")
+            if text in {
+                "executor status",
+                "executor tools",
+                "executor search",
+                "exec status",
+                "exec tools",
+                "exec search",
+            } or text.startswith(("executor search ", "executor describe ", "exec search ", "exec describe ")):
+                return Verdict("allow", "discover Executor MCP apps and tool schemas")
             return Verdict("deny", "unsupported native operation")
         if cmd.verb in TEXT_VERBS:
             text = cmd.args["text"]
