@@ -19,8 +19,8 @@ from freefall.audio.utterance import is_stop
 from tandem.intent import STOP, normalize_voice
 
 CHUNK_BYTES = 1024  # 512 signed 16-bit samples = 32 ms at 16 kHz.
-DEFAULT_PAUSE_FRAMES = 9  # 288 ms pause before finalizing an utterance.
-DEFAULT_FEED_FRAMES = 10  # 320 ms incremental Parakeet stream feed cadence.
+DEFAULT_PAUSE_FRAMES = 11  # 352 ms pause: preserves natural comma pauses without stalling.
+DEFAULT_FEED_FRAMES = 15  # 480 ms cadence for lightweight mid-utterance stop checks.
 MAX_UTTERANCE_BYTES = 20 * 32000
 
 
@@ -120,15 +120,23 @@ class ParakeetStreamTranscriber:
 
 
 class BatchTranscriberAdapter:
-    """Adapts a plain batch `transcribe(pcm) -> str` callable to StreamingTranscriber."""
+    """Adapts a plain batch `transcribe(pcm) -> str` callable to StreamingTranscriber.
 
-    def __init__(self, transcribe: Callable[[bytes], str]) -> None:
+    When `check_partials=True`, `feed()` runs the callable on the buffered prefix
+    so mid-utterance `"Stop"` commands still trigger immediately while `finalize()`
+    always runs full-context transcription for maximum accuracy.
+    """
+
+    def __init__(self, transcribe: Callable[[bytes], str], *, check_partials: bool = False) -> None:
         self._transcribe = transcribe
+        self._check_partials = check_partials
         self._buf = bytearray()
 
     def feed(self, pcm: bytes) -> str:
         self._buf.extend(pcm)
-        return ""
+        if not self._check_partials or not self._buf:
+            return ""
+        return self._transcribe(bytes(self._buf)).strip()
 
     def finalize(self, tail: bytes = b"") -> str:
         if tail:

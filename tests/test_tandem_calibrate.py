@@ -26,18 +26,19 @@ def test_calibration_prompts_cover_core_capabilities_and_teach_tips() -> None:
 
 def test_word_accuracy_scores_exact_and_partial_matches() -> None:
     assert calibrate.word_accuracy("Hey Tandem, open my calendar.", "hey tandem open my calendar") == 1.0
+    assert calibrate.word_accuracy("Wait, go to workspace three instead.", "Wait, go to Workspace 3 instead.") == 1.0
     assert calibrate.word_accuracy("Switch to T3 Code", "Switch to T3 cone") == 0.75
     assert calibrate.word_accuracy("Stop listening.", "") == 0.0
 
 
-def test_recommend_profile_selects_120hz_for_low_rumble_and_computes_snr() -> None:
+def test_recommend_profile_selects_higher_hpf_for_low_rumble_and_computes_snr() -> None:
     # Strong 60 Hz server-fan rumble (~ -32 dBFS) plus a tiny 1 kHz room hiss.
     rumble = _sine_pcm(60.0, seconds=1.0, amp=0.035)
     speech = _sine_pcm(900.0, seconds=1.0, amp=0.12)
     prompt = calibrate.CALIBRATION_PROMPTS[0]
 
     profile, report = calibrate.recommend_profile(rumble, [(prompt, speech, prompt.text)])
-    assert profile.highpass_hz == 120.0
+    assert profile.highpass_hz >= 120.0
     assert report["rumble_cut_120hz_db"] >= 15.0
     assert profile.snr_db is not None and profile.snr_db > 15.0
     assert profile.word_accuracy == 1.0

@@ -28,7 +28,7 @@ from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
 from tandem.screen import preload_controls
-from tandem.speech import BatchTranscriberAdapter, ParakeetStreamTranscriber, StreamingTranscriber, speech_events
+from tandem.speech import BatchTranscriberAdapter, StreamingTranscriber, speech_events
 from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import ask_user, destination, navigate
@@ -564,26 +564,17 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
 
         async with aclosing(audio_chunks(wav, ready)) as chunks:
             if session.loop_planner is not None:
-                if model.capabilities.supports_streaming:
-                    opts = transcribe_cpp.ParakeetBufferedStreamOptions(chunk_ms=160, right_ms=80)
-                    with ParakeetStreamTranscriber(lambda: speech.stream(family=opts)) as transcriber:
-                        await session.listen_continuous(
-                            chunks,
-                            transcriber,
-                            voiced=voiced,
-                            replay=bool(wav),
-                            preprocess=preprocess,
-                            pause_frames=profile.pause_frames,
-                        )
-                else:
-                    await session.listen_continuous(
-                        chunks,
-                        BatchTranscriberAdapter(transcribe),
-                        voiced=voiced,
-                        replay=bool(wav),
-                        preprocess=preprocess,
-                        pause_frames=profile.pause_frames,
-                    )
+                # Full-context Parakeet on GPU is both faster (~75-105 ms) and far more
+                # accurate than low-context buffered streaming, while periodic partial
+                # checks still catch mid-utterance "stop" immediately.
+                await session.listen_continuous(
+                    chunks,
+                    BatchTranscriberAdapter(transcribe, check_partials=not wav),
+                    voiced=voiced,
+                    replay=bool(wav),
+                    preprocess=preprocess,
+                    pause_frames=profile.pause_frames,
+                )
             else:
                 await session.listen(
                     chunks,

@@ -15,6 +15,7 @@ import asyncio
 import json
 import math
 import re
+import tempfile
 import wave
 from array import array
 from collections.abc import Callable
@@ -27,10 +28,11 @@ from typing import Any
 from tandem.audio_filter import DEFAULT_HIGHPASS_HZ, AdaptiveVoiceGate, HighPassFilter
 from tandem.eval.traces import bucket_file
 from tandem.speech import CHUNK_BYTES, DEFAULT_PAUSE_FRAMES, pcm16_to_float
+from tandem.voice_status import voice_status
 
 SAMPLE_RATE = 16000
 AMBIENT_SECONDS = 5.0
-PROMPT_MAX_SECONDS = 10.0
+PROMPT_MAX_SECONDS = 18.0
 
 
 @dataclass(frozen=True)
@@ -161,8 +163,23 @@ def _to_dbfs(linear: float) -> float:
     return round(20.0 * math.log10(max(linear, 1e-6)), 2)
 
 
+_NUMBER_WORDS = {
+    "zero": "0",
+    "one": "1",
+    "two": "2",
+    "three": "3",
+    "four": "4",
+    "five": "5",
+    "six": "6",
+    "seven": "7",
+    "eight": "8",
+    "nine": "9",
+    "ten": "10",
+}
+
+
 def _normalize_words(text: str) -> list[str]:
-    return re.findall(r"[a-z0-9]+", text.lower())
+    return [_NUMBER_WORDS.get(tok, tok) for tok in re.findall(r"[a-z0-9]+", text.lower())]
 
 
 def word_accuracy(expected: str, actual: str) -> float:
@@ -201,20 +218,13 @@ def recommend_profile(
     raw_amb_rms = _pcm_rms(ambient_pcm)
     raw_amb_db = _to_dbfs(raw_amb_rms)
 
-    # Compare 80, 100, 120, and 150 Hz cutoffs on ambient to see how much sub-voice rumble exists.
-    cutoffs = {fc: _to_dbfs(_filter_pcm(ambient_pcm, fc)[1]) for fc in (80.0, 100.0, 120.0, 150.0)}
+    # Compare 80, 100, 120, and 150 Hz cutoffs on ambient and (when available) actual speech SNR.
+    candidate_cutoffs = (80.0, 100.0, 120.0, 150.0)
+    cutoffs = {fc: _to_dbfs(_filter_pcm(ambient_pcm, fc)[1]) for fc in candidate_cutoffs}
     rumble_cut_120 = round(raw_amb_db - cutoffs[120.0], 2)
-    # Use 120 Hz when substantial low-frequency rumble exists (>= 4 dB cut); 80 Hz in quiet rooms.
-    chosen_hz = 120.0 if rumble_cut_120 >= 4.0 else 80.0
-    amb_hpf_pcm, amb_hpf_rms = _filter_pcm(ambient_pcm, chosen_hz)
-    amb_hpf_db = _to_dbfs(amb_hpf_rms)
 
-    speech_rms_values: list[float] = []
-    speech_peaks: list[float] = []
-    prompt_scores: list[dict[str, Any]] = []
-    for prompt, pcm, transcript in prompt_clips:
-        filtered_pcm, rms = _filter_pcm(pcm, chosen_hz)
-        # Estimate active speech RMS from the loudest 40% of 32 ms frames so leading/trailing silence doesn't skew SNR.
+    def _active_speech_dbfs(pcm: bytes, fc: float) -> float:
+        filtered_pcm, rms = _filter_pcm(pcm, fc)
         frame_rms = [
             _pcm_rms(filtered_pcm[i : i + CHUNK_BYTES])
             for i in range(0, len(filtered_pcm) - CHUNK_BYTES + 1, CHUNK_BYTES)
@@ -224,7 +234,28 @@ def recommend_profile(
             active_rms = sum(sorted(frame_rms, reverse=True)[:top_n]) / top_n
         else:
             active_rms = rms
-        speech_rms_values.append(active_rms)
+        return _to_dbfs(active_rms)
+
+    cutoff_snr: dict[float, float] = {}
+    if prompt_clips:
+        for fc in candidate_cutoffs:
+            sp_vals = [_active_speech_dbfs(pcm, fc) for _, pcm, _ in prompt_clips]
+            cutoff_snr[fc] = round((sum(sp_vals) / len(sp_vals)) - cutoffs[fc], 2)
+        # Pick the lowest cutoff within 0.3 dB of the peak SNR so we don't over-filter quiet rooms.
+        best_snr = max(cutoff_snr.values())
+        chosen_hz = next(fc for fc in candidate_cutoffs if cutoff_snr[fc] >= best_snr - 0.3)
+    else:
+        chosen_hz = 120.0 if rumble_cut_120 >= 4.0 else 80.0
+
+    _, amb_hpf_rms = _filter_pcm(ambient_pcm, chosen_hz)
+    amb_hpf_db = _to_dbfs(amb_hpf_rms)
+
+    speech_db_values: list[float] = []
+    speech_peaks: list[float] = []
+    prompt_scores: list[dict[str, Any]] = []
+    for prompt, pcm, transcript in prompt_clips:
+        active_db = _active_speech_dbfs(pcm, chosen_hz)
+        speech_db_values.append(active_db)
         speech_peaks.append(_pcm_peak(pcm))
         acc = word_accuracy(prompt.text, transcript)
         prompt_scores.append(
@@ -233,13 +264,12 @@ def recommend_profile(
                 "expected": prompt.text,
                 "heard": transcript,
                 "word_accuracy": acc,
-                "speech_dbfs": _to_dbfs(active_rms),
-                "snr_db": round(_to_dbfs(active_rms) - amb_hpf_db, 1),
+                "speech_dbfs": active_db,
+                "snr_db": round(active_db - amb_hpf_db, 1),
             }
         )
 
-    avg_speech_rms = sum(speech_rms_values) / len(speech_rms_values) if speech_rms_values else 0.0
-    speech_db = _to_dbfs(avg_speech_rms) if speech_rms_values else None
+    speech_db = round(sum(speech_db_values) / len(speech_db_values), 2) if speech_db_values else None
     snr_db = round(speech_db - amb_hpf_db, 1) if speech_db is not None else None
     avg_acc = (
         round(sum(row["word_accuracy"] for row in prompt_scores) / len(prompt_scores), 3) if prompt_scores else None
@@ -366,7 +396,9 @@ async def _record_one_utterance(
     return bytes(raw_buf)
 
 
-async def run_interactive(*, save: bool = True, out_dir: Path | None = None) -> tuple[AudioProfile, dict[str, Any]]:
+async def run_interactive(
+    *, save: bool = True, out_dir: Path | None = None, notify: bool = False
+) -> tuple[AudioProfile, dict[str, Any]]:
     """Run the interactive ambient + 7-line onboarding calibration on the live microphone."""
     import transcribe_cpp
     from tandem.voice import HANDY_VAD, parakeet_path
@@ -375,77 +407,97 @@ async def run_interactive(*, save: bool = True, out_dir: Path | None = None) -> 
     clip_dir = out_dir or (Path.home() / ".local/state/tandem/calibration" / stamp)
     clip_dir.mkdir(parents=True, exist_ok=True)
 
-    print("Tandem mic & voice onboarding")
-    print("-----------------------------")
-    print(f"Step 1/2 · Stay quiet for {int(AMBIENT_SECONDS)} seconds while I measure your room noise…", flush=True)
-    ambient_pcm = await _record_seconds(AMBIENT_SECONDS)
-    _write_wav(clip_dir / "ambient.wav", ambient_pcm)
+    with tempfile.TemporaryDirectory() as work, voice_status(work, enabled=notify, live=True) as overlay:
 
-    raw_amb_db = _to_dbfs(_pcm_rms(ambient_pcm))
-    _, hpf_rms = _filter_pcm(ambient_pcm, DEFAULT_HIGHPASS_HZ)
-    print(
-        f"Room baseline: raw {raw_amb_db:.1f} dBFS -> {_to_dbfs(hpf_rms):.1f} dBFS after 120 Hz filter.\n", flush=True
-    )
+        def show(msg: str) -> None:
+            if notify:
+                overlay(msg)
 
-    print("Step 2/2 · Read each line aloud at your normal desk distance, pausing briefly after each one.")
-    print("Each phrase also shows a real command Tandem understands.\n", flush=True)
+        print("Tandem mic & voice onboarding")
+        print("-----------------------------")
+        print(f"Step 1/2 · Stay quiet for {int(AMBIENT_SECONDS)} seconds while I measure your room noise…", flush=True)
+        show(f"Calibration · Stay quiet for {int(AMBIENT_SECONDS)}s while I measure your room…")
+        await asyncio.sleep(0.8)
+        ambient_pcm = await _record_seconds(AMBIENT_SECONDS)
+        _write_wav(clip_dir / "ambient.wav", ambient_pcm)
 
-    prompt_clips: list[tuple[CalibrationPrompt, bytes, str]] = []
-    with (
-        transcribe_cpp.Model(parakeet_path()) as model,
-        model.session(n_threads=1) as speech,
-        transcribe_cpp.Model(HANDY_VAD, backend="cpu") as det,
-        det.vad_session(n_threads=1) as vad,
-    ):
-        hpf = HighPassFilter(cutoff_hz=DEFAULT_HIGHPASS_HZ)
-        gate = AdaptiveVoiceGate()
-        # Seed the gate on the ambient baseline we just recorded.
-        for i in range(0, len(ambient_pcm) - CHUNK_BYTES + 1, CHUNK_BYTES):
-            f_chunk, rms = hpf.process(ambient_pcm[i : i + CHUNK_BYTES])
-            prob = float(vad.stream_feed(pcm16_to_float(f_chunk)).probs[0])
-            gate.evaluate(prob, rms, active=False)
+        raw_amb_db = _to_dbfs(_pcm_rms(ambient_pcm))
+        _, hpf_rms = _filter_pcm(ambient_pcm, DEFAULT_HIGHPASS_HZ)
+        print(
+            f"Room baseline: raw {raw_amb_db:.1f} dBFS -> {_to_dbfs(hpf_rms):.1f} dBFS after 120 Hz filter.\n",
+            flush=True,
+        )
+        show("Room measured · Loading speech model…")
 
-        last_rms = 0.0
-        active = False
+        print("Step 2/2 · Read each line aloud at your normal desk distance, pausing briefly after each one.")
+        print("Each phrase also shows a real command Tandem understands.\n", flush=True)
 
-        def pre(chunk: bytes) -> bytes:
-            nonlocal last_rms
-            f_chunk, last_rms = hpf.process(chunk)
-            return f_chunk
+        prompt_clips: list[tuple[CalibrationPrompt, bytes, str]] = []
+        with (
+            transcribe_cpp.Model(parakeet_path()) as model,
+            model.session(n_threads=1) as speech,
+            transcribe_cpp.Model(HANDY_VAD, backend="cpu") as det,
+            det.vad_session(n_threads=1) as vad,
+        ):
+            hpf = HighPassFilter(cutoff_hz=DEFAULT_HIGHPASS_HZ)
+            gate = AdaptiveVoiceGate()
+            # Seed the gate on the ambient baseline we just recorded.
+            for i in range(0, len(ambient_pcm) - CHUNK_BYTES + 1, CHUNK_BYTES):
+                f_chunk, rms = hpf.process(ambient_pcm[i : i + CHUNK_BYTES])
+                prob = float(vad.stream_feed(pcm16_to_float(f_chunk)).probs[0])
+                gate.evaluate(prob, rms, active=False)
 
-        def is_voiced(chunk: bytes) -> bool:
-            nonlocal active
-            p = float(vad.stream_feed(pcm16_to_float(chunk)).probs[0])
-            active = gate.evaluate(p, last_rms, active=active)
-            return active
-
-        for idx, prompt in enumerate(CALIBRATION_PROMPTS, 1):
-            print(f"[{idx}/{len(CALIBRATION_PROMPTS)}]  “{prompt.text}”")
-            print(f"       ({prompt.teaches})", flush=True)
             last_rms = 0.0
             active = False
 
-            pcm = await _record_one_utterance(is_voiced, pre)
-            _write_wav(clip_dir / f"{idx:02d}-{prompt.id}.wav", pcm)
-            filtered_pcm, _ = _filter_pcm(pcm, DEFAULT_HIGHPASS_HZ)
-            result = await asyncio.to_thread(speech.run, pcm16_to_float(filtered_pcm))
-            heard = str(result.text).strip()
-            acc = word_accuracy(prompt.text, heard)
-            print(f"       Heard: “{heard}”  (match: {round(acc * 100)}%)\n", flush=True)
-            prompt_clips.append((prompt, pcm, heard))
+            def pre(chunk: bytes) -> bytes:
+                nonlocal last_rms
+                f_chunk, last_rms = hpf.process(chunk)
+                return f_chunk
 
-    profile, report = recommend_profile(ambient_pcm, prompt_clips)
-    (clip_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    if save:
-        saved = save_audio_profile(profile)
-        print(f"Saved calibrated audio profile to {saved}")
-    print(
-        f"Summary · ambient={profile.ambient_raw_dbfs} dBFS -> {profile.ambient_hpf_dbfs} dBFS "
-        f"({profile.highpass_hz:.0f} Hz HPF), speech={profile.speech_hpf_dbfs} dBFS, "
-        f"SNR={profile.snr_db} dB, accuracy={round((profile.word_accuracy or 0) * 100)}%"
-    )
-    if report["clipping_detected"]:
-        print("Warning: microphone input clipped. Consider lowering input gain slightly.")
+            def is_voiced(chunk: bytes) -> bool:
+                nonlocal active
+                p = float(vad.stream_feed(pcm16_to_float(chunk)).probs[0])
+                active = gate.evaluate(p, last_rms, active=active)
+                return active
+
+            for idx, prompt in enumerate(CALIBRATION_PROMPTS, 1):
+                print(f"[{idx}/{len(CALIBRATION_PROMPTS)}]  “{prompt.text}”")
+                print(f"       ({prompt.teaches})", flush=True)
+                show(f"{idx}/{len(CALIBRATION_PROMPTS)} · Say: “{prompt.text}”\n{prompt.teaches}…")
+                last_rms = 0.0
+                active = False
+
+                pcm = await _record_one_utterance(is_voiced, pre)
+                _write_wav(clip_dir / f"{idx:02d}-{prompt.id}.wav", pcm)
+                filtered_pcm, _ = _filter_pcm(pcm, DEFAULT_HIGHPASS_HZ)
+                result = await asyncio.to_thread(speech.run, pcm16_to_float(filtered_pcm))
+                heard = str(result.text).strip()
+                acc = word_accuracy(prompt.text, heard)
+                print(f"       Heard: “{heard}”  (match: {round(acc * 100)}%)\n", flush=True)
+                show(f"Heard: “{heard or '(silence)'}” ({round(acc * 100)}%)")
+                await asyncio.sleep(1.1)
+                prompt_clips.append((prompt, pcm, heard))
+
+        profile, report = recommend_profile(ambient_pcm, prompt_clips)
+        (clip_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+        if save:
+            saved = save_audio_profile(profile)
+            print(f"Saved calibrated audio profile to {saved}")
+        summary = (
+            f"Calibrated · SNR {profile.snr_db} dB · {round((profile.word_accuracy or 0) * 100)}% match · "
+            f"{profile.highpass_hz:.0f} Hz filter"
+        )
+        show(summary)
+        print(
+            f"Summary · ambient={profile.ambient_raw_dbfs} dBFS -> {profile.ambient_hpf_dbfs} dBFS "
+            f"({profile.highpass_hz:.0f} Hz HPF), speech={profile.speech_hpf_dbfs} dBFS, "
+            f"SNR={profile.snr_db} dB, accuracy={round((profile.word_accuracy or 0) * 100)}%"
+        )
+        if report["clipping_detected"]:
+            print("Warning: microphone input clipped. Consider lowering input gain slightly.")
+        if notify:
+            await asyncio.sleep(2.5)
     return profile, report
 
 
@@ -461,12 +513,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--script", action="store_true", help="Print the onboarding script without recording")
     parser.add_argument("--no-save", action="store_true", help="Measure and print report without updating audio.json")
+    parser.add_argument("--notify", action="store_true", help="Show prompts on the Quickshell desktop overlay")
     parser.add_argument("--out-dir", type=Path, help="Optional directory to save local calibration WAVs and report")
     args = parser.parse_args()
     if args.script:
         print_script()
         return
-    asyncio.run(run_interactive(save=not args.no_save, out_dir=args.out_dir))
+    asyncio.run(run_interactive(save=not args.no_save, out_dir=args.out_dir, notify=args.notify))
 
 
 if __name__ == "__main__":

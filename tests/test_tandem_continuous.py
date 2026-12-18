@@ -960,11 +960,11 @@ def test_speech_events_ignores_single_frame_click_during_pause_and_resets_empty_
     async def audio_with_click_in_pause() -> AsyncIterator[bytes]:
         for _ in range(6):
             yield voiced_chunk
-        # 4 silent frames, 1 isolated click blip, 4 silent frames -> still finishes in 9 frames!
-        for _ in range(4):
+        # 5 silent frames, 1 isolated click blip, 5 silent frames -> still finishes in 11 frames!
+        for _ in range(5):
             yield silent_chunk
         yield voiced_chunk
-        for _ in range(4):
+        for _ in range(5):
             yield silent_chunk
 
     async def run_click() -> None:
