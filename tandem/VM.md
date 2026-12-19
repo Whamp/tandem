@@ -2,7 +2,9 @@
 
 Run the seven workspace checks for a quick regression test. Use the
 [planner comparison](#compare-planners) for application launches, menu
-navigation and recovery from lost focus. Both runners default to dry run.
+navigation and recovery from lost focus. The [conversation checks](CONVERSATIONS.md)
+test follow-up requests, corrections and interruptions in one continuous
+session. All three runners default to dry run.
 
 ## Workspace checks
 
@@ -59,7 +61,8 @@ visible effect or a small overlay. The stop case measures refusal before dispatc
 Each task starts a new VM, a clean home, a new conversation and the same
 three terminals. The third terminal is green. The installed Omarchy shell
 runs in the guest, including the real menu plugin. This suite also needs
-Quickshell, wtype, GIO, omacalc, Tesseract and its English data on the host.
+Quickshell, wtype, ydotool, ydotoold, GIO, omacalc, Tesseract and its
+English data on the host.
 
 Start with the built-in script. It needs no model account. In dry run each
 task checks its first proposed action and the unchanged display. In live
@@ -107,17 +110,15 @@ the new screen and the failed command receipt. The host holds the task
 definitions, reference actions and grading rules.
 
 Both [host planners](eval/vm/compare.py) receive the loop's window list,
-transcript, receipts and a local OCR reading of the VM display. Both get
-the same keyboard guide that the Drive planner receives on an Omarchy
-installation. The host also reads the highlighted menu row from the VM
-image. It omits this hint if the stock 300-pixel menu and 50-pixel
-highlight cannot be identified. Only the visible label goes into the prompt,
-marked as untrusted. The Go adapter is text-only, so neither provider
-receives images. The VM has no network or model credentials. The host
+transcript and receipts. If the loop supplies no visible text or highlighted
+menu item, the host fills in the missing observation from the VM display.
+It omits the selection when it cannot identify the stock menu and row.
+The prompt marks visible text as untrusted. Neither provider receives images
+in this comparison. The VM has no network or model credentials. The host
 buffers a complete response before releasing its lines to the guest. The
 loop allows up to seven turns per task. It uses real Drive execution in
-live mode. An unattended guest declines confirmation
-requests immediately and records them in the trace. Native app providers
+live mode. The guest declines confirmation requests immediately and
+records them in the trace. Native app providers
 are disabled for these desktop tasks.
 
 The host captures a PNG through QEMU at every decision, between commands
@@ -227,10 +228,12 @@ personal configuration. Treat this as isolation for trusted tests. The package
 trees are live and can change during an upgrade.
 
 [Guest startup](eval/vm/init) loads the installed Omarchy Hyprland helpers,
-monitor defaults and animation settings in a minimal session. Both suites
-exercise the local compositor build. Only the planner suite starts the shell.
-Neither suite covers installation, login, speech recognition or real GPU
-timing. No ISO is required.
+monitor defaults and animation settings in a minimal session. The planner
+and conversation checks start the installed shell. Super shortcuts use
+the guest's own uinput device and ydotoold. No input device or socket from
+your session is passed through. These checks exercise the local compositor
+build. They do not cover installation, login, speech recognition or real
+GPU timing. No ISO is required.
 
 ## Diagnose a workspace check
 

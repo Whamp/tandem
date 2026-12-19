@@ -69,7 +69,9 @@ GPU encoder and up to four threads on CPU-only machines.
 Audio stays local. Anyone within earshot can issue a command while the
 microphone is on. Unmatched speech goes to Jev, including ambient speech.
 Terra receives the focused window image, controls, window titles, app names,
-previous request and current request. DeepSeek gets the text only. Jev can
+previous request and current request. DeepSeek gets text only. That can
+include text read locally from the focused window when accessible controls
+are missing. Both planners can receive visible Omarchy menu labels. Jev can
 receive focused window images and control labels in both modes. Screenshots
 can contain private information. They capture the visible desktop rectangle,
 including overlapping windows. Neither app isolation nor speaker identification
@@ -241,8 +243,12 @@ Agent Vault, or `scripts/tandem on --planner terra` for Terra on the Codex
 subscription. Both use low effort. Both need Agent Vault for Jev.
 The command line defaults to dry run and local matching only. Add
 `--live` explicitly to act and `--ask-drive` to offer keyboard and pointer
-access. Drive uses Zenity for approval, wtype for keys, hyprctl for pointer
-movement and ydotool for clicks and scrolling.
+access. Drive uses Zenity for approval, wtype for typing and most keys,
+hyprctl for pointer movement and ydotool for clicks, scrolling and Super
+shortcuts. Super shortcuts need a running ydotoold and the Python evdev
+package. They use Linux keycodes so Hyprland can tell Super+Space from
+Super+Escape. See the [desktop checks](CONVERSATIONS.md) for a way to try
+these controls inside a disposable VM.
 
 [Trace collection](RECOVERY.md) includes attempted requests, source,
 transcript, planner context, command lines, decisions, outcome and timings.

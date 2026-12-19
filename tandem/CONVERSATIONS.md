@@ -1,0 +1,254 @@
+# Testing a conversation on Omarchy
+
+> Hey Tandem, open Calculator and work out 17 times 23.
+>
+> Actually, make that 27 times 23.
+>
+> Now switch back to what I was doing before Calculator.
+
+This passes if Calculator shows **391**, then **621**, then the original
+terminal has focus. Tandem gets each request in turn. Its planner and
+desktop stay alive between requests. A separate program checks the QEMU
+display each time the planner says it is done, and again when the request
+finishes.
+
+## Run one conversation
+
+Start from the checkout with the [VM prerequisites](VM.md#host-requirements-and-isolation)
+and the project's Python 3.12 development environment. The runner also
+uses Quickshell, GIO, wtype, ydotool, ydotoold, Tesseract with English data, omacalc,
+omawrite, folio and Zenity. The first command previews proposed actions.
+The second executes a reference script in a fresh, disposable guest.
+Neither needs a model account.
+
+```sh
+.venv/bin/python -m tandem.eval.vm.conversations --task correction
+.venv/bin/python -m tandem.eval.vm.conversations --live --task correction
+```
+
+A real planner needs `--live` and consumes subscription quota. These
+examples use an Agent Vault proxy configured for OpenCode Go or a
+signed-in Codex client for Terra. Both send synthetic
+desktop observations to the chosen provider. Only the host connects to
+the provider. The guest has no network, provider credentials or native
+app integrations.
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planner go --repeat 3
+.venv/bin/python -m tandem.eval.vm.conversations --live --planner terra --task takeover --task popup
+```
+
+Use `--task NAME` more than once to choose several conversations. Omit it
+to run all ten. Each conversation starts a fresh VM. The runner prints a
+private directory under `~/.local/state/tandem/vm/` unless you set
+`--output DIR`. A failed check returns a nonzero exit code.
+
+To record the guest display at normal speed, install FFmpeg with libx264
+and add `--record`. Each conversation gets a 24 fps `desktop.mp4` and a
+`timeline.json` with request text and offsets in milliseconds. Frames are
+held across capture delays. Recordings add work, so measure latency with
+recording off.
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planner go --record --task popup
+.venv/bin/python -m tandem.eval.vm.conversations --rescore /path/to/conversation-directory
+```
+
+Re-scoring reads saved PNGs and receipts without booting QEMU or calling
+the provider. It ignores saved verdicts and leaves the original results
+in place. Check `run.json` for the exact build, guest packages and settings.
+In each numbered request, `events.jsonl` ties the planner stream, active
+window and action receipts to numbered PNGs. Treat raw runs as private.
+They include prompts, window text and screenshots.
+
+To diagnose a miss, open the run directory and find the screenshot next
+to the command. For example, after running `popup`, this lists each line
+of the second request with its time and the PNG taken before execution.
+
+```sh
+jq -r 'select(.event == "before") | [.ms, .image, .line] | @tsv' 01-popup/02/events.jsonl
+```
+
+The first attempt to type should show the popup. Check the last event's
+`trace.steps` to see that the input was withheld. The final PNG should
+show Summit in the document.
+
+## What is checked
+
+The [ten workflows](eval/vm/workflows.py) contain 27 requests. A clean
+conversation must pass every request, including the prescribed interruption
+or focus change where applicable.
+
+| Task | Evidence required |
+| --- | --- |
+| `correction` | 391, then 621, then the original terminal |
+| `running-total` | Calculator shows 58, 74, then 67 |
+| `note` | An unsaved Write document changes from Cedar to Maple |
+| `handoff` | 448 in Calculator, then just 448 in an unsaved Write document |
+| `location` | Files shows /tmp, then /home/qa in its location field, then exits editing in Home |
+| `dialog` | The open project field shows Saturn, then Neptune, then the dialog closes |
+| `highlight` | Visit System, highlight Appearance in the main menu, highlight Background inside Appearance, dismiss the menu |
+| `takeover` | A simulated user moves from Apps to Appearance. Tandem opens the highlighted submenu and returns one level |
+| `popup` | A real GTK notification takes focus just before typing. Refuse the stale action, dismiss the notification and type Summit in Write |
+| `redirect` | Interrupt a switch before dispatch, switch to the newly requested terminal and return to the original |
+
+The [guest](eval/vm/conversation_guest.py) uses the normal screen watcher,
+`ContinuousLoop.submit_speech`, input executor, safety gate and stop
+control. Tests start with transcripts. The redirect injects speech onset
+while a command is in flight. The manual Down key comes from a second
+scripted interaction through the normal executor. A guest-only fixture
+answers a narrow set of confirmations for opening Files, menu navigation
+and editing test fields. It can also acknowledge the one-button popup.
+The desktop user's confirmation settings are unchanged.
+
+The [host](eval/vm/conversations.py) relays one planner line at a time.
+The model gets the normal Tandem prompt, with the same local observations
+and any supported images. It receives no reference actions, future
+requests, expected states or grading hints. Host screenshots come from
+QEMU independently of Tandem's window captures. The [grader](eval/vm/conversation_score.py)
+compares them with the foreground class, window address and execution
+receipts. It checks each posted input, flags unexpected destinations and
+input after the goal, and requires the disturbance to have occurred.
+A final recovery cannot erase an earlier mistake. A false completion
+means the requested screen was missing at the claim or at the final check.
+
+Starting with `cde3936`, each command checkpoint also records the planner
+frame dimensions and available control IDs. This lets a replay distinguish
+invalid coordinates from input that reached the executor. An ignored
+request or a lost conversation fails that case. Missing evidence or
+contradictory receipts stop scoring, so a damaged trace cannot count as
+a pass.
+
+Timing starts at request dispatch and ends at the last verification
+capture. It includes planner time, local screen reading, input, waits and
+host checkpoints. It excludes boot, simulated user setup, speech recognition
+and subsequent offline grading. Medians use clean requests ending in
+`done`. Correctly interrupted requests count toward the pass rate only.
+
+## What the harness caught
+
+In the first run Tandem said “Opened the main Omarchy menu.” The QEMU
+capture showed System. On this Hyprland build, wtype's temporary keymap
+made Super+Space and Super+Escape both open System. Swapping the guest's
+two menu bindings made both shortcuts open the main menu. Sending Linux
+keycodes for Super shortcuts restored distinct results.
+
+A second failure was subtler. The planner correctly opened Appearance,
+then activated Theme because it saw another highlighted item. The
+[desktop reader](desktop_text.py) now reports the open menu separately
+from the highlighted row. This runs in ordinary Tandem sessions too.
+
+Another run exposed a dependency between two commands. The model emitted
+`ctrl+l` instead of `press ctrl+l`, then typed `/tmp`. The shortcut was
+invalid. Typing the slash opened search, which looked like the location
+bar. The loop now discards the rest of a reply after a parse error.
+The reader and the grader both distinguish the search hint from a path.
+
+In a GTK dialog, a blinking caret sometimes looked like a bracket at the
+end of a name. Twelve reads of two names in a guest took 259–1,140 ms
+with the old reader. With a separate crop for the entry and one Tesseract
+thread per image, all twelve were exact and took 133–242 ms. A longer
+check caught the caret fading partway through a blink. Allowing for the
+fainter pixels improved the result from 88 to 90 correct reads in 90
+captures of those same fields. There were 37 distinct crops.
+
+Two follow-ups still read Saturn as `Saturnl` just before replacing the
+name. We captured six names at different points in the blink cycle,
+including April, Hill and Project1. The old reader got 829 of 840 right.
+At `1bf6399` the reader measures the faint ends of the caret separately
+from the dark outlines of letters. It read all 840 saved crops correctly
+and all 840 from a fresh guest. The two sets contained 184 and 188
+distinct images respectively. This checks those six names in the stock
+dialog. Other fonts and applications can still produce OCR errors.
+
+## Live measurements on December 19, 2026
+
+The ten request sequences and expected outcomes were fixed in `c92f73b`
+before tuning. The target was at least 27 clean conversations out of 30
+with no wrong-target inputs or false completions. Each row below covers
+three complete passes with DeepSeek V4.1 Flash via OpenCode Go. The
+[trial summaries](eval/replays/omarchy-conversations.jsonl)
+include failures and individual timings. Within a trial the request
+summaries follow the order in [workflows.py](eval/vm/workflows.py).
+
+| Revision | Clean conversations | Requests passed | Wrong-target inputs | False completions | Median to verified result |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `997e604` | 23/30 | 70/81 | 10 | 3 | 3.48 s (67) |
+| `c18b2a8` | 29/30 | 80/81 | 1 | 0 | 3.53 s (77) |
+| `23dfb4c` | 30/30 | 81/81 | 0 | 0 | 4.13 s (78) |
+| `cde3936` | 28/30 | 78/81 | 5 | 1 | 4.02 s (75) |
+| `df7baa0` | 30/30 | 81/81 | 0 | 0 | 3.35 s (78) |
+| `5f38e13` | 30/30 | 81/81 | 0 | 0 | 3.62 s (78) |
+| `1bf6399` | 30/30 | 81/81 | 0 | 0 | 3.83 s (78) |
+
+At `5f38e13` the host captured 291 checkpoints, including the simulated
+selection change, popup and interruption in each pass. The agent posted
+123 inputs. None came after the requested goal. The 78 verified completions
+took 1.71–10.43 seconds. The 90th percentile was 6.00 seconds. Three
+requests were correctly interrupted before dispatch.
+
+The same final grader reads every run. The original grader counted four
+false completions on the first build. It mistook the pointer at the edge
+of Write for text. Correcting that read left the trial failed for a wrong
+target. On the second complete run, full-dialog OCR misread the project
+label at all three starts. Reading the label separately recovered those
+three starts, changing the score from 26 to 29. One earlier attempt at
+`02457b4` stopped on that check after five conversations. The incomplete
+attempt, debugging probes and recorded demos are separate from the table.
+
+The fourth complete run caught the Files error above. One conversation
+accounted for all five wrong-target inputs. The original grader caught
+the first slash. Distinguishing the search field exposed four more edits.
+The second failed conversation ended with the right name in a dialog,
+but the planner ignored the request after the screen read returned empty.
+That counts as a miss even though the final screen was right.
+
+At `df7baa0`, Tandem went down the main menu to System. It passed
+Appearance on the way. The original grader treated the next Down key as
+input after the goal and scored 29/30. The request required a visit to
+System **before** stopping on Appearance. Checking those events in order
+restored the conversation on replay. Skipping System or moving again
+after returning to Appearance still fails.
+
+The `5f38e13` run stopped while guest 17 was booting, before it received
+a request. We kept the 16 completed trials, checked the build and guest
+package versions, then ran only the remaining 14. Each conversation starts
+in a new VM. No request timer spanned the interruption.
+
+At `1bf6399` the second popup trial initially scored a false completion,
+giving 29/30. After dismissing the popup, the agent focused Write again.
+Hyprland placed the pointer in the middle of the document. Both captures
+showed Summit, but the grader read the arrow as a second line containing
+an N. The planner also saw a stray N. The grader now checks all pixels
+below the first line for extra content and accepts only a blank area or
+one isolated pointer. Replaying the same captures restored that trial.
+
+The desktop reader in `f1f0ba8` recognizes the arrow separately in
+compressed window captures. In a fresh guest we repeated the extra focus
+command. The reader reported an empty document, then exactly Summit.
+Adding a second line to copies of both captures made the grader reject
+them even with the pointer still present.
+
+At `df7baa0` the default dry run posted zero inputs across 27 requests.
+The live scripted control passed all 27 with recording enabled.
+At `1bf6399` we also tried `correction`, `takeover` and `popup` with the
+GPT-6.1 Terra image planner. All eight requests passed. The separate
+DeepSeek recording of the same three workflows also passed all eight.
+These are compatibility checks on three tasks, too small for a model
+comparison.
+
+We also changed copies of the recorded evidence to check the grader.
+Replacing 621 with the earlier 391 at either the completion claim or the
+final capture produced a false completion. Replacing the manual selection
+or popup image with the preceding screen failed the intervention check.
+Marking the blocked typing attempt as sent counted as a wrong-target
+input even though the final document still showed Summit.
+
+The guest used Omarchy settings 4.6.1, Hyprland 0.57.2, QEMU 11.1.3 and
+kernel 7.3.6-17-omarchy. Its 1280 × 800 display, English labels, window
+placement and theme are controlled. The grader checks visible results and
+receipts at checkpoints. It cannot rule out changes between captures,
+prove that a file was never written, or measure how reliably a microphone
+would recognize these requests. Repeated trials on the same prompts
+measure these workflows on this setup. Other applications, users and
+layouts need separate tests.

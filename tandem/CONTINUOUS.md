@@ -10,9 +10,9 @@ fragmented turn-based router and per-request cold planner sessions.
    `ScreenWatcher` polls the focused Hyprland window and `grim` (1024 px max
    dimension, ~30 ms per capture) in the background, pushing frames into
    Freefall's `FrameRing` only when pixels or the active window change. A
-   separate asynchronous loop reads Cua accessibility controls (~480 ms) so
-   slow or empty AT-SPI trees never stall screenshots or execution. Focused
-   password fields mark the frame so screenshots are withheld from the model.
+   separate asynchronous loop reads Cua accessibility controls (~480 ms)
+   while screenshots continue. Focused password fields mark the frame so
+   screenshots are withheld from the model.
 
 2. **Streaming local speech ([speech.py](speech.py)):**
    `speech_events` pairs Handy's Silero VAD with Parakeet's native GPU buffered
@@ -38,6 +38,31 @@ fragmented turn-based router and per-request cold planner sessions.
    the same cached thread on the next tick—no fixed 1.5 s settle sleeps, no
    per-step Jev verification round-trips, and automatic recovery when a control
    press fails or produces no change.
+
+## Reading the desktop between requests
+
+The loop takes a fresh look when a request arrives. It keeps the starting
+window address while that window is still open in the same conversation.
+After an app switch, a focus shortcut such as Ctrl+L or an invalid command,
+it discards the rest of the reply and plans again. A line that types a path
+can depend on the previous line putting focus in the address field. After
+typing, the loop samples the field until two frames agree or three short
+checks have elapsed.
+
+The [desktop reader](desktop_text.py) reports the Omarchy menu above the
+focused application, including the open menu and highlighted row. Accessible
+controls show focus, selection and dialog membership. A text planner waits
+up to 600 ms for the first accessibility result on a new window. It skips
+OCR if that check times out. When there are no controls, the reader can
+use local Tesseract with English data on the active window. It runs only
+on active turns and skips password-marked frames. For a GTK dialog with
+one entry, it reads the label and the field separately. In Files it looks
+for the search hint inside the highlighted bar. OCR can misread letters.
+The shortcuts and crops assume stock Omarchy applications and layouts.
+Window text is untrusted input to the selected provider.
+
+See the [Omarchy conversation checks](CONVERSATIONS.md) for examples and
+independent checks of the result.
 
 ## Quota and idle discipline
 
