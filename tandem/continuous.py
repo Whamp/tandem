@@ -33,6 +33,7 @@ from freefall.server.dispatch import WireGate
 from freefall.server.session import Session
 from freefall.types import Frame
 from tandem import screen, t3
+from tandem.desktop_text import desktop_text
 from tandem.native_hub import NativeHub
 from tandem.decisions import DecisionService, DesktopDecider
 from tandem.inputs import HeldInputs, execute_input
@@ -114,7 +115,9 @@ def build_system_prompt(*, t3_available: bool = False, mode: str, native_hint: s
             "With no filter, Left or Backspace goes back to the parent menu. "
             "Right opens a submenu or runs the highlighted action. Check the selection first. "
             "Escape dismisses the whole menu unless a filter is active, in which case it clears the filter. "
-            "Press Escape once, then check the new screen before sending more input."
+            "Press Escape once, then check the new screen before sending more input. "
+            "In Omarchy Calculator, type an expression with * for multiplication and = to evaluate. "
+            "Escape clears Calculator. Write is the text editor. Files uses Ctrl+L for its location bar."
         )
     return "\n\n".join(parts)
 
@@ -244,6 +247,12 @@ class ContinuousLoop:
             mode=self.session.mode,
             native_hint=self.native.planner_hint(),
         )
+        if not planner.supports_images:
+            self._system_prompt += (
+                "\n\nYou receive text only. Use the focused window, visible text, controls and receipts. "
+                "Use keyboard shortcuts and open, not pixel coordinates. "
+                "Send one desktop action per turn and inspect the result before saying done."
+            )
 
     def _current_window_address(self) -> str:
         latest = self.watcher.latest()
@@ -384,6 +393,7 @@ class ContinuousLoop:
         view: screen.Snapshot | None,
         receipts: list[_ExecutionReceipt],
         tick: int,
+        observation: str = "",
     ) -> str:
         lines: list[str] = []
         fresh_thread = not self.planner.has_thread
@@ -408,10 +418,14 @@ class ContinuousLoop:
         if view is not None:
             win = view.window
             w_desc = f"{win.get('class', '')} | {win.get('title', '')} | {view.frame.width}x{view.frame.height}"
+            if win.get("class") == "zenity" or any(el.get("layer") == "dialog" for el in view.table.elements.values()):
+                w_desc += " | dialog"
             if view.frame.meta.get("password"):
                 lines.append(f"Window: {w_desc} (screenshot omitted: password field focused)")
             else:
                 lines.append(f"Window: {w_desc}")
+                if observation:
+                    lines.append(observation)
             windows = self.watcher.windows()
             if windows:
                 summary = json.dumps(
@@ -504,6 +518,9 @@ class ContinuousLoop:
             "verdict": verdict.action,
             "posted": False,
         }
+        if view:
+            step["window"] = view.window.get("class", "")
+            step["address"] = view.window.get("address", "")
         record["steps"].append(step)
 
         if verdict.action != "allow":
@@ -605,9 +622,9 @@ class ContinuousLoop:
             self.watcher.set_active(True)
 
             view = self.watcher.latest()
-            if view is None:
-                with suppress(RuntimeError, OSError, ValueError):
-                    view = await self.watcher.refresh_now(refresh_windows=True)
+            # Another person can change the desktop between spoken requests.
+            with suppress(RuntimeError, OSError, ValueError):
+                view = await self.watcher.refresh_now(refresh_windows=True)
 
             gate = self._build_gate()
             self._bridge.confirmations = record["confirmations"]
@@ -631,12 +648,14 @@ class ContinuousLoop:
                     earlier = self._earlier.observe(view.frame, str(view.window.get("class", "")))
                     if fresh_thread and earlier:
                         earlier_frames = tuple(item.frame for item in earlier)
+                observation = await desktop_text(view, text_only=not self.planner.supports_images) if view else ""
                 prompt = self._format_tick_prompt(
                     speech=current_speech,
                     interrupted=False,
                     view=view,
                     receipts=receipts,
                     tick=tick,
+                    observation=observation,
                 )
                 current_speech = None
                 receipts = []

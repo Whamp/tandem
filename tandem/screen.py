@@ -104,8 +104,11 @@ def controls(window, frame, elements):
         for key in ("dialog", "help", "ancestor", "id", "layer"):
             if el.get(key):
                 row[key] = el[key]
-        if el.get("selected"):
-            row["value"] = "selected"
+        states = [state for state in ("focused", "selected") if el.get(state)]
+        if states:
+            row["value"] = ", ".join(states)
+        if el.get("dialog") and not el.get("layer"):
+            row["layer"] = "dialog"
         rows.append(row)
         if enabled:
             tokens[n] = el["element_token"]

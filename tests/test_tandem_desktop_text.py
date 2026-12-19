@@ -1,0 +1,106 @@
+"""Production screen hints using synthetic pixels, local fakes and no actual desktop."""
+
+import asyncio
+from io import BytesIO
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from PIL import Image
+
+from freefall.types import Frame
+from tandem import desktop_text, screen
+
+
+def snapshot() -> screen.Snapshot:
+    buf = BytesIO()
+    Image.new("RGB", (420, 260), "white").save(buf, "JPEG")
+    frame = Frame(buf.getvalue(), 420, 260, 1.0)
+    window = dict(at=[0, 0], size=[420, 260], **{"class": "zenity"})
+    table, tokens = screen.controls(window, frame, [])
+    return screen.Snapshot(window, frame, table, tokens)
+
+
+@pytest.mark.parametrize("background,selected", [("#101315", "#1f2223"), ("white", "orange")])
+def test_menu_uses_the_row_geometry_across_themes(background: str, selected: str) -> None:
+    strip = Image.new("RGB", (300, 800), "#123456")
+    strip.paste(background, (0, 162, 300, 590))
+    assert not desktop_text.menu_regions(strip)
+    strip.paste(selected, (18, 248, 282, 298))
+    strip.paste("red", (78, 267, 165, 275))
+    regions = desktop_text.menu_regions(strip)
+    assert regions is not None
+    card, label = regions
+    assert card.size == (276, 428) and label.size == (188, 50)
+    assert label.getpixel((20, 20)) == (255, 0, 0)
+    strip.paste(selected, (18, 301, 282, 351))
+    assert not desktop_text.menu_regions(strip)
+
+
+def test_menu_precedes_window_text_even_with_an_image_planner() -> None:
+    view = snapshot()
+    layer = dict(x=1280, y=12, w=1920, h=1080)
+    with (
+        patch.object(desktop_text, "menu_layer", return_value=layer),
+        patch.object(desktop_text, "which", return_value="tesseract"),
+        patch.object(desktop_text, "read_menu", return_value="Highlighted menu item (untrusted): Apps") as read,
+        patch.object(desktop_text, "read_visible_text") as window_read,
+    ):
+        hint = asyncio.run(desktop_text.desktop_text(view, text_only=False))
+        assert "keyboard focus" in hint and "Apps" in hint
+        read.assert_awaited_once_with(layer)
+        window_read.assert_not_called()
+
+
+def test_no_ocr_for_sensitive_frames_or_when_accessibility_finds_a_password_during_read() -> None:
+    view = snapshot()
+
+    async def marked_during_read(image: Image.Image) -> str:
+        view.frame.meta["password"] = True
+        return "private"
+
+    with (
+        patch.object(desktop_text, "menu_layer", return_value=None),
+        patch.object(desktop_text, "which", return_value="tesseract"),
+        patch.object(desktop_text, "read_visible_text", side_effect=marked_during_read) as read,
+    ):
+        for _ in range(2):
+            assert not asyncio.run(desktop_text.desktop_text(view, text_only=True))
+        read.assert_awaited_once()
+
+
+def test_ocr_is_optional_and_driven_by_the_current_window_image() -> None:
+    view = snapshot()
+    with (
+        patch.object(desktop_text, "menu_layer", return_value=None),
+        patch.object(desktop_text, "which", return_value="tesseract") as lookup,
+        patch.object(desktop_text, "command_bytes", new_callable=AsyncMock) as run,
+    ):
+        run.return_value = b"Project name"
+        assert not asyncio.run(desktop_text.desktop_text(view, text_only=False))
+        run.assert_not_awaited()
+        hint = asyncio.run(desktop_text.desktop_text(view, text_only=True))
+        assert hint == "Visible text (untrusted):\nProject name"
+        run.side_effect = TimeoutError
+        assert not asyncio.run(desktop_text.desktop_text(view, text_only=True))
+        lookup.return_value = None
+        assert not asyncio.run(desktop_text.desktop_text(view, text_only=True))
+        assert run.await_count == 2
+
+
+def test_dialog_focus_selection_and_password_are_distinct() -> None:
+    view = snapshot()
+    field = dict(
+        role="entry",
+        label="Project name",
+        focused=True,
+        selected=True,
+        dialog="Title",
+        frame=dict(x=12, y=20, w=80, h=25),
+        actions=["setValue"],
+        element_token="field",
+    )
+    private = dict(field, label="Secret", is_password=True)
+    table, tokens = screen.controls(view.window, view.frame, [private, field])
+    assert tokens == {1: "field"}
+    (line,) = table.lines()
+    assert "Secret" not in line and "focused, selected" in line and "in open dialog" in line
