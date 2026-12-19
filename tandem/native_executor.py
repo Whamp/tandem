@@ -32,6 +32,28 @@ native "executor call tools.unraid.get_array_status {}"   (call one tool with JS
 native "executor run return await tools.unraid.get_array_status({});"  (run a multi-step JS snippet; requires confirmation)"""
 
 
+def _url_from_mcp_entry(entry: Any) -> str | None:
+    if not isinstance(entry, dict) or entry.get("enabled", True) is False:
+        return None
+    url = entry.get("url") or entry.get("serverUrl")
+    if isinstance(url, str) and url.startswith(("http://", "https://")):
+        return url.rstrip("/")
+    args = entry.get("args")
+    if isinstance(args, list):
+        for idx, item in enumerate(args):
+            if item == "--host" and idx + 1 < len(args):
+                host = args[idx + 1]
+                if isinstance(host, str) and host.startswith(("http://", "https://")):
+                    base = host.rstrip("/")
+                    return base if base.endswith("/mcp") else f"{base}/mcp"
+            elif isinstance(item, str) and item.startswith("--host="):
+                host = item.removeprefix("--host=").strip()
+                if host.startswith(("http://", "https://")):
+                    base = host.rstrip("/")
+                    return base if base.endswith("/mcp") else f"{base}/mcp"
+    return None
+
+
 def discover_executor_url(home: Path | None = None) -> str | None:
     """Discover the configured Executor MCP URL from env or local agent MCP configs."""
     env_url = os.environ.get("EXECUTOR_MCP_URL", "").strip()
@@ -54,11 +76,9 @@ def discover_executor_url(home: Path | None = None) -> str | None:
         servers = doc.get("mcpServers") or doc.get("servers") or {}
         if not isinstance(servers, dict):
             continue
-        entry = servers.get("executor")
-        if isinstance(entry, dict) and entry.get("enabled", True) is not False:
-            url = entry.get("url") or entry.get("serverUrl")
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                return url.rstrip("/")
+        found = _url_from_mcp_entry(servers.get("executor"))
+        if found:
+            return found
 
     codex_cfg = root / ".codex/config.toml"
     if codex_cfg.is_file():
@@ -66,11 +86,9 @@ def discover_executor_url(home: Path | None = None) -> str | None:
             doc = tomllib.loads(codex_cfg.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             doc = {}
-        entry = (doc.get("mcp_servers") or {}).get("executor")
-        if isinstance(entry, dict) and entry.get("enabled", True) is not False:
-            url = entry.get("url")
-            if isinstance(url, str) and url.startswith(("http://", "https://")):
-                return url.rstrip("/")
+        found = _url_from_mcp_entry((doc.get("mcp_servers") or {}).get("executor"))
+        if found:
+            return found
     return None
 
 

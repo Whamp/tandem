@@ -451,6 +451,19 @@ def test_executor_provider_discovery_reads_confirmations_and_dedup(tmp_path: Pat
         json.dumps({"mcpServers": {"executor": {"url": "https://executor.example.ts.net/mcp/"}}})
     )
     assert native_executor.discover_executor_url(home=home) == "https://executor.example.ts.net/mcp"
+    (home / ".pi/agent/mcp.json").write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "executor": {
+                        "command": "executor",
+                        "args": ["mcp", "--host", "https://executor.example.ts.net"],
+                    }
+                }
+            }
+        )
+    )
+    assert native_executor.discover_executor_url(home=home) == "https://executor.example.ts.net/mcp"
 
     tok = tmp_path / "executor-oauth.json"
     prov = native_executor.ExecutorProvider(url="https://executor.example.ts.net/mcp", token_path=tok)
@@ -500,5 +513,53 @@ def test_executor_provider_discovery_reads_confirmations_and_dedup(tmp_path: Pat
 
         with pytest.raises(ValueError, match="tool paths"):
             await prov.execute("executor describe", stop)
+
+    asyncio.run(run())
+
+
+def test_refreshing_oauth_provider_refreshes_before_interactive_login(tmp_path: Path) -> None:
+    from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthMetadata, OAuthToken
+    from pydantic import AnyUrl
+
+    tok_path = tmp_path / "oauth.json"
+    storage = mcp_client.FileTokenStorage(tok_path)
+
+    async def run() -> None:
+        await storage.set_client_info(
+            OAuthClientInformationFull(
+                client_id="cid-1",
+                redirect_uris=[AnyUrl("http://127.0.0.1/callback")],
+                token_endpoint_auth_method="none",
+            )
+        )
+        await storage.set_tokens(OAuthToken(access_token="expired", token_type="Bearer", refresh_token="ref-1"))
+        # Preserves prior refresh_token if a refresh response omits it.
+        await storage.set_tokens(OAuthToken(access_token="new-tok", token_type="Bearer"))
+        stored = await storage.get_tokens()
+        assert stored is not None and stored.access_token == "new-tok" and stored.refresh_token == "ref-1"
+
+        provider = mcp_client._RefreshingOAuthClientProvider(
+            server_url="https://executor.example/mcp",
+            client_metadata=OAuthClientMetadata(
+                client_name="Tandem",
+                redirect_uris=[AnyUrl("http://127.0.0.1/callback")],
+                grant_types=["authorization_code", "refresh_token"],
+                response_types=["code"],
+                token_endpoint_auth_method="none",
+            ),
+            storage=storage,
+            redirect_handler=AsyncMock(side_effect=RuntimeError("should not prompt")),
+            callback_handler=AsyncMock(side_effect=RuntimeError("should not callback")),
+        )
+        await provider._initialize()
+        provider.context.oauth_metadata = OAuthMetadata(
+            issuer=AnyUrl("https://executor.example/api/auth"),
+            authorization_endpoint=AnyUrl("https://executor.example/api/auth/oauth2/authorize"),
+            token_endpoint=AnyUrl("https://executor.example/api/auth/oauth2/token"),
+        )
+        req = await provider._perform_authorization()
+        assert str(req.url) == "https://executor.example/api/auth/oauth2/token"
+        assert b"grant_type=refresh_token" in req.content
+        assert b"refresh_token=ref-1" in req.content
 
     asyncio.run(run())

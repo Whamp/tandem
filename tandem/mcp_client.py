@@ -75,7 +75,11 @@ class FileTokenStorage(TokenStorage):
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         doc = self._read_doc()
-        doc["tokens"] = tokens.model_dump(mode="json", exclude_none=True)
+        raw_previous = doc.get("tokens")
+        dumped = tokens.model_dump(mode="json", exclude_none=True)
+        if isinstance(raw_previous, dict) and not dumped.get("refresh_token") and raw_previous.get("refresh_token"):
+            dumped["refresh_token"] = raw_previous["refresh_token"]
+        doc["tokens"] = dumped
         self._write_doc(doc)
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
@@ -115,6 +119,29 @@ def _extract_tool_result(name: str, response: Any) -> dict[str, Any]:
                 return parsed
             return {"result": parsed}
     raise RuntimeError(f"{name} returned empty content")
+
+
+class _RefreshingOAuthClientProvider(OAuthClientProvider):
+    """Try `refresh_token` after 401 metadata discovery before falling back to browser login.
+
+    The MCP SDK's default `OAuthClientProvider._initialize()` loads stored tokens without an
+    expiry timestamp or discovered `token_endpoint`, so a new process sends an expired access
+    token, receives HTTP 401, discovers metadata, and jumps straight to interactive login without
+    ever attempting a refresh.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._attempted_refresh_token: str | None = None
+
+    async def _perform_authorization(self) -> httpx.Request:
+        if self.context.can_refresh_token():
+            assert self.context.current_tokens is not None
+            refresh_tok = self.context.current_tokens.refresh_token
+            if refresh_tok and refresh_tok != self._attempted_refresh_token:
+                self._attempted_refresh_token = refresh_tok
+                return await self._refresh_token()
+        return await super()._perform_authorization()
 
 
 class PersistentMcpClient:
@@ -203,7 +230,7 @@ class PersistentMcpClient:
             token_endpoint_auth_method="none",
             scope=scopes,
         )
-        auth = OAuthClientProvider(
+        auth = _RefreshingOAuthClientProvider(
             server_url=url,
             client_metadata=metadata,
             storage=storage,
