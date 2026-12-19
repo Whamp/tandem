@@ -180,8 +180,7 @@ def score_workflow(folder: Path, workflow: Workflow, name: str, live: bool) -> d
     state = json.loads((folder / "start.json").read_text())
     previous = "zenity" if workflow.dialog else "tandem-one"
     with Image.open(folder / "start.png") as image:
-        if read_screen(image, state) != Screen(previous):
-            raise ValueError(f"{folder.name}: unexpected initial screen")
+        valid_start = read_screen(image, state) == Screen(previous)
     requests = []
     for i, request in enumerate(workflow.requests, 1):
         events = read_events(folder / f"{i:02}")
@@ -191,4 +190,6 @@ def score_workflow(folder: Path, workflow: Workflow, name: str, live: bool) -> d
         if live:
             previous = request.screen
     reason = " / ".join(f"{i}: {r['reason']}" for i, r in enumerate(requests, 1) if not r["passed"])
+    if not valid_start:
+        reason = f"unexpected initial screen / {reason}" if reason else "unexpected initial screen"
     return {"passed": not reason, "reason": reason, "requests": requests}

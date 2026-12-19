@@ -11,7 +11,7 @@ from io import BytesIO
 from itertools import groupby
 from shutil import which
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps
 
 from tandem import hyprland
 from tandem.omarchy import command_bytes
@@ -123,9 +123,28 @@ async def field_text(image: Image.Image) -> str:
     return await read_visible_text(crop)
 
 
+def dialog_entry(image: Image.Image) -> Image.Image | None:
+    """Isolate the inside of a single wide, blue GTK focus outline."""
+    rgb = image.convert("RGB")
+    blue = ImageChops.subtract(rgb.getchannel("B"), rgb.getchannel("R")).point(lambda v: 255 * (v > 44))
+    coverage = blue.resize((1, image.height), Image.Resampling.BOX).tobytes()
+    rows = [y for y, value in enumerate(coverage) if value > 128]
+    if not rows or not 28 <= rows[-1] - rows[0] <= 42:
+        return None
+    top, bottom = rows[0], rows[-1]
+    edge = blue.crop((0, top, image.width, top + 1)).getbbox()
+    if edge:
+        return image.crop((edge[0], top + 5, edge[2], bottom - 4))
+    return None
+
+
 async def window_text(image: Image.Image, app: str) -> str:
     """Read the content area of stock Omarchy apps, with full-window OCR as a fallback."""
     w, h = image.size
+    if app == "zenity" and (entry := dialog_entry(image)) is not None:
+        # Full-dialog OCR can read the labels and skip the entry completely.
+        labels, value = await asyncio.gather(read_visible_text(image), read_visible_text(entry))
+        return f"{labels}\nFocused field: {value or '(no text detected)'}"
     if app == "omacalc":
         # The keypad digits are unrelated to the number being displayed.
         return await read_visible_text(image.crop((0, h // 11, w, h * 27 // 100)), enlarge=False)

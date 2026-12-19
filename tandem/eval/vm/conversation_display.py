@@ -94,9 +94,12 @@ def read_screen(image: Image.Image, state: dict) -> Screen:
         labels = read_text(frame)
         if state["title"] in labels:
             if "Project name" in labels:
-                # The pointer sits at the center of the full display over the field.
+                # The centered pointer can be either an arrow or an I-beam.
                 field = ImageOps.invert(frame.crop((42, 122, w - 42, 146)))
-                field.paste("black", (w // 2 - 43, 0, w // 2 - 22, 24))
+                center = field.width // 2
+                tip = field.crop((center - 10, 0, center + 20, 3)).convert("L")
+                if max(tip.tobytes()) > 90:
+                    field.paste("black", (center - 10, 0, center + 20, field.height))
                 return Screen(app, field_value(field))
             if "ready" in labels:
                 return Screen("popup")
