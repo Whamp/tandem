@@ -81,7 +81,11 @@ async def read_visible_text(image: Image.Image, *, enlarge: bool = True) -> str:
         gray = gray.resize((gray.width * 2, gray.height * 2))
     buf = BytesIO()
     gray.save(buf, format="PNG")
-    output = await command_bytes("tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6", stdin=buf.getvalue())
+    # Small crops already run concurrently. Avoid a second layer of OpenMP
+    # workers contending with each other for each line of text.
+    output = await command_bytes(
+        "env", "OMP_THREAD_LIMIT=1", "tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6", stdin=buf.getvalue()
+    )
     return output.decode().strip()[:MAX_VISIBLE_TEXT]
 
 
@@ -116,8 +120,10 @@ async def read_menu(layer: dict) -> str:
 
 
 async def field_text(image: Image.Image) -> str:
-    """Read a dark editor field without merging the trailing caret into the last letter."""
+    """Read an editor field without merging the trailing caret into the last letter."""
     gray = image.convert("L")
+    if gray.resize((1, 1)).tobytes()[0] >= 128:
+        gray = ImageOps.invert(gray)
     mask = gray.point(lambda x: 255 if x > 110 else 0)
     bounds = mask.getbbox()
     if not bounds:
@@ -154,7 +160,7 @@ async def window_text(image: Image.Image, app: str) -> str:
     w, h = image.size
     if app == "zenity" and (entry := dialog_entry(image)) is not None:
         # Full-dialog OCR can read the labels and skip the entry completely.
-        labels, value = await asyncio.gather(read_visible_text(image), read_visible_text(entry))
+        labels, value = await asyncio.gather(read_visible_text(image), field_text(entry))
         return f"{labels}\nFocused field: {value or '(no text detected)'}"
     if app == "omacalc":
         # The keypad digits are unrelated to the number being displayed.
@@ -165,10 +171,12 @@ async def window_text(image: Image.Image, app: str) -> str:
         if body.convert("L").resize((1, 1)).tobytes()[0] < 85:
             return "Document: " + (await field_text(body) or "(no text detected)")
     elif app == "folio" and w > 180 and h > 60:
-        # A focused location bar has two continuous bright horizontal edges.
+        # Search and location share one outline. Search adds a right-hand hint.
         gray = image.convert("L")
         if all(min(gray.crop((60, y, w - 90, y + 1)).tobytes()) > 115 for y in (8, 40)):
-            return "Editing location: " + (await field_text(gray.crop((30, 12, w - 78, 37))) or "(no text detected)")
+            value = await field_text(gray.crop((30, 12, w - 78, 37)))
+            field = "search" if "search " in value.lower() and "and below" in value.lower() else "location"
+            return f"Editing {field}: {value or '(no text detected)'}"
     return await read_visible_text(image)
 
 

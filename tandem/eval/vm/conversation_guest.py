@@ -54,7 +54,7 @@ async def confirm_fixture(summary: str) -> bool:
         return False
     if state["class"] == "zenity" and state["title"] == "Preview ready":
         return keys == ("return",)
-    return keys in {("control", "a"), ("control", "l"), ("delete",)} or (
+    return keys in {("control", "a"), ("control", "l"), ("delete",), ("forwarddelete",)} or (
         cmd.verb == "type" and re.fullmatch(r"[a-zA-Z0-9/._-]{1,64}", cmd.args["text"]) is not None
     )
 
@@ -94,7 +94,7 @@ class StreamingGuestPlanner:
         context: dict = {}
         if frame:
             context["frame_size"] = [frame.width, frame.height]
-            table = self.loop.session.elements.for_frame(frame.width, frame.height)
+            table = self.loop.planner_controls
             if table:
                 context["controls"] = [(n, el.get("enabled", True)) for n, el in table.elements.items()]
         if self.supports_images:

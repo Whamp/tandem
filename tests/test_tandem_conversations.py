@@ -269,14 +269,31 @@ def test_empty_workspace_is_not_a_recognized_screen() -> None:
     assert conversation_display.read_screen(Image.new("RGB", (400, 300)), state) == conversation_display.UNKNOWN
 
 
+def test_a_path_typed_in_search_counts_as_an_input_to_the_wrong_field() -> None:
+    image = Image.new("RGB", (680, 800), "white")
+    state = {"class": "folio", "title": "Home", "at": [24, 28], "size": [613, 732], "menu": False}
+    for x, y in ((35, 8), (200, 8), (410, 40)):
+        image.putpixel((24 + x, 28 + y), (255, 214, 10))
+    with patch.object(conversation_display, "field_value", return_value="/tmp Search ~ and below"):
+        search = conversation_display.read_screen(image, state)
+    req = WORKFLOW_BY_NAME["location"].requests[1]
+    events = checkpoints(req, [('type "/home/qa"', search)], Screen("folio", "/home/qa"))
+    events[1]["state"].update(state)
+    events[-1]["trace"]["steps"][0]["window"] = "folio"
+    result = score_request(events, req, "folio", "go", True)
+    assert result["wrong_targets"] == ['type "/home/qa"']
+
+
 def test_editing_confirmations_are_scoped_to_guest_editors() -> None:
     with patch.object(conversation_guest, "require_guest"), patch.object(conversation_guest, "foreground") as active:
         active.return_value = {"class": "zenity", "menu": False, "title": "Tandem notes"}
-        for key in ("hotkey control+a", "press backspace", "press delete"):
+        for key in ("hotkey control+a", "press backspace", "press delete", "press del", "press forwarddelete"):
             assert asyncio.run(conversation_guest.confirm_fixture(key))
         assert not asyncio.run(conversation_guest.confirm_fixture("press enter"))
+        assert not asyncio.run(conversation_guest.confirm_fixture("press shift+del"))
         active.return_value = {"class": "tandem-one", "menu": False}
         assert not asyncio.run(conversation_guest.confirm_fixture("press delete"))
+        assert not asyncio.run(conversation_guest.confirm_fixture("press del"))
 
 
 def test_real_provider_requires_live_mode_even_with_no_vm(monkeypatch: pytest.MonkeyPatch) -> None:

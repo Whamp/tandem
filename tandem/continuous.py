@@ -28,6 +28,7 @@ from freefall.commands import MUTATING, Command, parse_line
 from freefall.config import Config
 from freefall.decide.base import addressed_to_agent
 from freefall.decide.local import LocalDecider
+from freefall.elements import ElementTable
 from freefall.safety.killswitch import KillSwitch
 from freefall.server.dispatch import WireGate
 from freefall.server.session import Session
@@ -143,7 +144,7 @@ def build_system_prompt(
             "In Calculator, type an expression with * for multiplication. End with = to evaluate. "
             "Do not append a newline or press Return. Escape clears Calculator. "
             "Write opens with an empty, focused document. "
-            "Files uses Ctrl+L to select the location for editing and Escape to cancel. "
+            "In Files, use press ctrl+l to edit the location. If search is active, press escape to leave it first. "
             "Use Escape to dismiss a dialog without accepting it."
         )
     return "\n\n".join(parts)
@@ -270,7 +271,7 @@ class ContinuousLoop:
         self._origin_address: str = ""
         self._interrupted = False
         self._last_windows_json: str = ""
-        self._last_elements_key: tuple[str, int, int] | None = None
+        self.planner_controls: ElementTable | None = None
         self._sent_static_context: bool = False
         self._system_prompt: str = build_system_prompt(
             t3_available=self.t3.available,
@@ -425,7 +426,7 @@ class ContinuousLoop:
         if fresh_thread or not self._sent_static_context:
             self._sent_static_context = True
             self._last_windows_json = ""
-            self._last_elements_key = None
+            self.planner_controls = None
             lines.append(f"Mode: {self.session.mode}")
             if self.names:
                 lines.append("App aliases: " + json.dumps(self.names, ensure_ascii=False))
@@ -440,6 +441,10 @@ class ContinuousLoop:
             prefix = "User redirected/said" if interrupted else "User said"
             lines.append(f"{prefix}: {speech}")
 
+        # The watcher reuses the same table while the controls are unchanged.
+        # Keep the exact snapshot used to parse this turn, even if focus moves.
+        previous = self.planner_controls
+        self.planner_controls = view.table if view is not None else None
         if view is not None:
             win = view.window
             w_desc = f"{win.get('class', '')} | {win.get('title', '')} | {view.frame.width}x{view.frame.height}"
@@ -451,6 +456,10 @@ class ContinuousLoop:
                 lines.append(f"Window: {w_desc}")
                 if observation:
                     lines.append(observation)
+                elif not self.planner.supports_images and not view.table.elements and any(r.typed for r in receipts):
+                    lines.append(
+                        "The edited text isn't readable yet. Use wait 250 for a fresh view before verifying it."
+                    )
             windows = self.watcher.windows()
             if windows:
                 if tick == 1 and self._origin_address and any(w["address"] == self._origin_address for w in windows):
@@ -462,9 +471,7 @@ class ContinuousLoop:
                 if summary != self._last_windows_json or tick == 1:
                     self._last_windows_json = summary
                     lines.append(f"Open windows: {summary}")
-            el_key = (view.table.table, len(view.table.elements), view.frame.seq if view.table.elements else 0)
-            if view.table.elements and el_key[:2] != (self._last_elements_key or (None, None))[:2]:
-                self._last_elements_key = el_key
+            if view.table.elements and view.table is not previous:
                 el_lines = view.table.lines()[:80]
                 lines.append("Controls (untrusted):\n" + "\n".join(el_lines))
         else:
@@ -503,7 +510,10 @@ class ContinuousLoop:
             else parse_line(raw_line)
         )
         if not isinstance(cmd, Command):
-            return _ExecutionReceipt(raw_line, False, f"parse error: {cmd}"), None, False
+            # A later line may depend on this one. Never type after a failed
+            # focus command, even if both lines arrived in the same chunk.
+            reason = cmd.reason if cmd else "unrecognized command. Use press KEY for shortcuts"
+            return _ExecutionReceipt(raw_line, False, f"parse error: {reason}"), None, True
 
         if cmd.verb == "done":
             summary = str(cmd.args.get("text") or "Done")
@@ -664,14 +674,21 @@ class ContinuousLoop:
             final_message = ""
             current_speech: str | None = transcript
 
-            for tick in range(1, self.max_ticks + 1):
+            def cancelled() -> bool:
                 if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
-                    record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
+                    record["outcome"] = "stopped" if self.stop.stopped else "interrupted"
+                    return True
+                return False
+
+            for tick in range(1, self.max_ticks + 1):
+                if cancelled():
                     return
 
                 # An empty table before the first accessibility result isn't
                 # evidence that a text planner may read this window yet.
                 can_read = self.planner.supports_images or await self.watcher.ready_for_text()
+                if cancelled():
+                    return
                 view = self.watcher.latest() or view
                 if tick == 1 and (not was_warm or not self._origin_address):
                     self._origin_address = str(view.window.get("address", "")) if view else ""
@@ -684,8 +701,7 @@ class ContinuousLoop:
                 observation = (
                     await desktop_text(view, text_only=not self.planner.supports_images) if view and can_read else ""
                 )
-                if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
-                    record["outcome"] = "stopped" if self.stop.stopped else "interrupted"
+                if cancelled():
                     return
                 prompt = self._format_tick_prompt(
                     speech=current_speech,
@@ -718,8 +734,7 @@ class ContinuousLoop:
                     )
                 ) as line_stream:
                     async for line in line_stream:
-                        if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
-                            record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
+                        if cancelled():
                             return
                         tick_lines.append(line)
                         if "first_action_ms" not in record and line.lower() != "noop":
@@ -758,7 +773,7 @@ class ContinuousLoop:
                 if metrics.thread_rotated:
                     self._sent_static_context = False
                     self._last_windows_json = ""
-                    self._last_elements_key = None
+                    self.planner_controls = None
 
                 record["ticks"].append(
                     {

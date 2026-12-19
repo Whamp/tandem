@@ -45,7 +45,7 @@ def field_value(crop: Image.Image) -> str:
     return read_text(tight.resize((tight.width * 3, tight.height * 3))) or "(unreadable)"
 
 
-def editing_location(frame: Image.Image) -> bool:
+def editing_files_bar(frame: Image.Image) -> bool:
     """Check for both sides of the stock Files edit outline."""
     return all(frame.getpixel(p) == (255, 214, 10) for p in ((35, 8), (200, 8), (410, 40)))
 
@@ -90,8 +90,11 @@ def read_screen(image: Image.Image, state: dict) -> Screen:
         if bool(value) == state["title"].startswith("*"):
             return Screen(app, value)
     elif app == "folio" and state["title"] == "Home" and w > 420:
-        if editing_location(frame):
-            return Screen(app, field_value(frame.crop((30, 12, w - 78, 37))) or "(editing)")
+        if editing_files_bar(frame):
+            value = field_value(frame.crop((30, 12, w - 78, 37)))
+            if re.search(r"\bSearch\b.*\bbelow\b", value, re.IGNORECASE):
+                return Screen("folio-search", value)
+            return Screen(app, value or "(editing)")
         if "recents" in read_text(frame).lower():
             return Screen(app)
     elif app == "zenity" and state["title"] in {"Tandem notes", "Preview ready"}:

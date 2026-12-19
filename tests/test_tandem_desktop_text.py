@@ -106,6 +106,15 @@ def test_dialog_focus_selection_and_password_are_distinct() -> None:
     assert "Secret" not in line and "focused, selected" in line and "in open dialog" in line
 
 
+def test_folio_search_uses_the_same_yellow_outline_as_the_address_field() -> None:
+    image = Image.new("RGB", (613, 732), "black")
+    for y in (8, 40):
+        image.paste("#ffd60a", (26, y, 538, y + 1))
+    with patch.object(desktop_text, "field_text", side_effect=["/tmp Search ~ and below", "/tmp"]):
+        assert asyncio.run(desktop_text.window_text(image, "folio")) == "Editing search: /tmp Search ~ and below"
+        assert asyncio.run(desktop_text.window_text(image, "folio")) == "Editing location: /tmp"
+
+
 def test_calculator_keeps_native_scale_and_excludes_keypad() -> None:
     image = Image.new("RGB", (613, 732), "#101010")
     with patch.object(desktop_text, "read_visible_text", return_value="67") as read:
@@ -161,9 +170,12 @@ def test_dialog_ocr_reads_the_focused_field_even_when_the_label_pass_omits_it() 
     assert desktop_text.dialog_entry(image) is None
     image.paste("#70acf0", (50, 120, 440, 154))
     image.paste("#ebebeb", (52, 122, 438, 152))
+    image.paste("black", (63, 130, 118, 143))
+    image.paste("black", (121, 126, 122, 148))
     with patch.object(desktop_text, "read_visible_text", side_effect=["Project name", "Saturn"]) as read:
         text = asyncio.run(desktop_text.window_text(image, "zenity"))
         assert "Project name" in text and "Focused field: Saturn" in text
-        assert read.await_args_list[1].args[0].height < 34
+        crop = read.await_args_list[1].args[0]
+        assert crop.tobytes().count(255) == 55 * 13  # only the ink, no trailing caret
     image.paste("#70acf0", (50, 191, 440, 193))
     assert desktop_text.dialog_entry(image) is None

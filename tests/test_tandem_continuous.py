@@ -520,11 +520,40 @@ def test_text_planner_does_not_transcribe_a_new_window_before_accessibility_retu
     asyncio.run(run())
 
 
-def test_stop_during_screen_read_prevents_a_provider_call() -> None:
+def test_new_controls_on_the_same_frame_replace_the_planner_snapshot() -> None:
+    planner = ScriptedLoopPlanner([])
+    loop = continuous.ContinuousLoop(planner=planner, names={}, live=False, drive=False, stop=KillSwitch())
+    frame = Frame(b"", 320, 200, 0.0)
+
+    def view(label: str) -> screen.Snapshot:
+        table, tokens = screen.controls(WINDOW, frame, [make_button(label)])
+        return screen.Snapshot(WINDOW, frame, table, tokens)
+
+    def prompt(snapshot: screen.Snapshot) -> str:
+        return loop._format_tick_prompt(speech=None, interrupted=False, view=snapshot, receipts=[], tick=2)
+
+    first, updated = view("First"), view("Changed")
+    assert "First" in prompt(first)
+    planner._turn_count = 1
+    assert "Controls (untrusted)" not in prompt(first)
+    loop.session.elements.put(updated.table)
+    assert loop.planner_controls is first.table
+    assert "Changed" in prompt(updated)
+    assert loop.planner_controls is updated.table
+
+
+@pytest.mark.parametrize("stage", ["accessibility", "ocr"])
+def test_stop_during_screen_read_prevents_a_provider_call(stage: str) -> None:
     async def run() -> None:
         planner = ScriptedLoopPlanner([["noop"]])
+        planner.supports_images = False
         stop = KillSwitch()
         loop = continuous.ContinuousLoop(planner=planner, names={}, live=False, drive=False, stop=stop)
+
+        async def ready():
+            if stage == "accessibility":
+                stop.trigger("stop during accessibility check")
+            return True
 
         async def read(*args, **kwargs):
             stop.trigger("stop while reading")
@@ -535,12 +564,13 @@ def test_stop_during_screen_read_prevents_a_provider_call() -> None:
             patch.object(screen, "screenshot", return_value=make_jpeg()),
             patch.object(screen, "accessible", return_value=[]),
             patch.object(perception, "command", return_value="[]"),
+            patch.object(loop.watcher, "ready_for_text", side_effect=ready),
             patch.object(continuous, "desktop_text", side_effect=read) as observe,
         ):
             await loop.start()
             try:
                 await loop.submit_speech("Hey Tandem, read my screen.", wait=True)
-                observe.assert_awaited_once()
+                assert observe.await_count == int(stage == "ocr")
                 assert not planner.calls
             finally:
                 await loop.stop_all()
@@ -548,9 +578,10 @@ def test_stop_during_screen_read_prevents_a_provider_call() -> None:
     asyncio.run(run())
 
 
-def test_alias_for_focus_shortcut_drops_the_rest_of_the_reply() -> None:
+@pytest.mark.parametrize("shortcut", ["hotkey control+l", "ctrl+l", "press not_a_key"])
+def test_changed_focus_or_invalid_command_discards_the_rest_of_the_reply(shortcut: str) -> None:
     async def run() -> None:
-        planner = ScriptedLoopPlanner([["hotkey control+l", 'write "stale"'], ['done "Ready"']])
+        planner = ScriptedLoopPlanner([[shortcut, 'write "stale"'], ['done "Ready"']])
         loop = continuous.ContinuousLoop(
             planner=planner, names={}, live=True, drive=True, stop=KillSwitch(), confirm=AsyncMock(return_value=True)
         )
@@ -564,7 +595,8 @@ def test_alias_for_focus_shortcut_drops_the_rest_of_the_reply() -> None:
             await loop.start()
             try:
                 await loop.submit_speech("Hey Tandem, focus the location bar.", wait=True)
-                assert [c.args[0].raw for c in posted.await_args_list] == ["hotkey control+l"]
+                expected = [shortcut] if shortcut == "hotkey control+l" else []
+                assert [c.args[0].raw for c in posted.await_args_list] == expected
                 assert len(planner.calls) == 2
             finally:
                 await loop.stop_all()
