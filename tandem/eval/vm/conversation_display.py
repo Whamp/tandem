@@ -1,0 +1,103 @@
+"""Read only the stock guest's QEMU pixels. Never used to construct a planner prompt."""
+
+import re
+from dataclasses import dataclass
+
+from PIL import Image, ImageOps
+
+from tandem.eval.vm.display import MENU_LABELS, TERMINALS, highlighted_menu_row, observe_display, read_text
+from tandem.eval.vm.workspaces import visible_workspace
+
+
+@dataclass(frozen=True)
+class Screen:
+    """A visible surface and its independently read value, if applicable."""
+
+    name: str
+    value: str = ""
+
+    def matches(self, name: str, value: str) -> bool:
+        """A blank document must be blank. An unspecified menu row can be any row."""
+        if name == "interrupted":
+            name = "tandem-one"
+        return self.name == name and (self.value == value or (name == "root" and not value))
+
+
+UNKNOWN = Screen("unknown")
+
+
+def field_value(crop: Image.Image) -> str:
+    """Read the entire foreground ink, omitting a single thin vertical insertion bar."""
+    gray = crop.convert("L")
+    mask = gray.point(lambda x: 255 * (x > 90))
+    bounds = mask.getbbox()
+    if not bounds:
+        return ""
+    left, top, right, bottom = bounds
+    for _ in range(2):
+        column = mask.crop((right - 1, top, right, bottom)).tobytes()
+        if column.count(255) < bottom - top - 1:
+            break
+        right -= 1
+        if right == left:
+            return ""
+    tight = ImageOps.expand(gray.crop((left, top, right, bottom)), border=8, fill=0)
+    return read_text(tight.resize((tight.width * 3, tight.height * 3))) or "(unreadable)"
+
+
+def editing_location(frame: Image.Image) -> bool:
+    """Check for both sides of the stock Files edit outline."""
+    return all(frame.getpixel(p) == (255, 214, 10) for p in ((35, 8), (200, 8), (410, 40)))
+
+
+def foreground_crop(image: Image.Image, state: dict) -> Image.Image | None:
+    """Require a visible active border where Hyprland says the window is."""
+    x, y = state["at"]
+    w, h = state["size"]
+    if not (0 < x < x + w <= image.width and 0 < y < y + h <= image.height and h > 80):
+        return None
+    if image.getpixel((x - 1, y + 40)) != (255, 255, 255):
+        return None
+    return image.crop((x, y, x + w, y + h))
+
+
+def read_screen(image: Image.Image, state: dict) -> Screen:
+    """Identify a menu, terminal or application from a full VGA capture and compositor receipt."""
+    app = state["class"]
+    if state["menu"]:
+        menu = observe_display(image).screen
+        if app != "tandem-one" or menu not in MENU_LABELS:
+            return UNKNOWN
+        return Screen("root" if menu == "main" else menu, highlighted_menu_row(image))
+
+    frame = foreground_crop(image, state)
+    if frame is None:
+        return UNKNOWN
+    w, h = frame.size
+    if app.startswith("tandem-"):
+        workspace = visible_workspace(frame)
+        if workspace and app == f"tandem-{TERMINALS[workspace]}":
+            return Screen(app)
+    elif app == "omacalc":
+        if "789456123" in re.sub(r"\D", "", read_text(frame)):
+            return Screen(app, read_text(frame.crop((0, h // 11, w, h * 27 // 100))))
+    elif app == "omawrite" and state["title"].endswith("Untitled.md - Write"):
+        value = field_value(frame.crop((20, 12, w - 20, h - 42)))
+        if bool(value) == state["title"].startswith("*"):
+            return Screen(app, value)
+    elif app == "folio" and state["title"] == "Home" and w > 420:
+        if editing_location(frame):
+            return Screen(app, field_value(frame.crop((30, 12, w - 78, 37))) or "(editing)")
+        if "recents" in read_text(frame).lower():
+            return Screen(app)
+    elif app == "zenity" and state["title"] in {"Tandem notes", "Preview ready"}:
+        labels = read_text(frame)
+        if state["title"] in labels:
+            if "Project name" in labels:
+                # The pointer sits at the center of the full display over the field.
+                field = ImageOps.invert(frame.crop((42, 122, w - 42, 146)))
+                field.paste("black", (w // 2 - 43, 0, w // 2 - 22, 24))
+                return Screen(app, field_value(field))
+            if "ready" in labels:
+                return Screen("popup")
+    return UNKNOWN

@@ -1,7 +1,6 @@
 """Guest side of the planner experiment. No model credentials or scoring rules."""
 
 import asyncio
-import json
 import subprocess
 from collections.abc import AsyncGenerator
 from io import BufferedIOBase
@@ -9,25 +8,32 @@ from io import BufferedIOBase
 from freefall.commands import MUTATING, Command, parse_line
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import Frame
+from tandem import hyprland
 from tandem.eval.vm.protocol import read_message, send_message
 from tandem.eval.vm.window import decline_confirmation, require_guest, run_loop
 from tandem.omarchy import command, destination, navigate
 from tandem.stream_planner import TurnMetrics
 
 
-async def desktop_state() -> dict:
-    """Report the foreground client and layer independently of the planner's view."""
-    # Let the layer surface map before reading both Hyprland and the QEMU display.
-    await asyncio.sleep(0.45)
-    active = json.loads(await command("hyprctl", "-j", "activewindow"))
-    layers = json.loads(await command("hyprctl", "-j", "layers"))
+async def foreground() -> dict:
+    """Report the current compositor state separately from the planner's observations."""
+    window = await hyprland.query_json("activewindow")
+    layers = await hyprland.query_json("layers")
     menu = any(
         layer["namespace"] == "omarchy-menu"
         for monitor in layers.values()
         for level in monitor["levels"].values()
         for layer in level
     )
-    return {"active": active.get("class", ""), "menu": menu}
+    return {key: window.get(key) for key in ("class", "address", "at", "size", "title")} | {"menu": menu}
+
+
+async def desktop_state() -> dict:
+    """Report the foreground client and layer independently of the planner's view."""
+    # Let the layer surface map before reading both Hyprland and the QEMU display.
+    await asyncio.sleep(0.45)
+    state = await foreground()
+    return {"active": state["class"], "menu": state["menu"]}
 
 
 class RemotePlanner:
@@ -77,8 +83,8 @@ class RemotePlanner:
             yield line
 
 
-async def run_guest_trial(channel: BufferedIOBase, request: dict) -> None:
-    """Start the installed shell and run a single utterance on this desktop."""
+async def start_shell() -> None:
+    """Wait for the real menu plugin before admitting the first request."""
     require_guest()
     shell = subprocess.Popen(["quickshell", "-n", "-p", "/usr/share/omarchy/shell"])
     async with asyncio.timeout(30):
@@ -91,6 +97,11 @@ async def run_guest_trial(channel: BufferedIOBase, request: dict) -> None:
             except (RuntimeError, TimeoutError):
                 pass
             await asyncio.sleep(0.25)
+
+
+async def run_guest_trial(channel: BufferedIOBase, request: dict) -> None:
+    """Start the installed shell and run a single utterance on this desktop."""
+    await start_shell()
     stop = KillSwitch()
     planner = RemotePlanner(channel, request, stop)
     trace = await run_loop(planner, request, stop, drive=True, ticks=7)

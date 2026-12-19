@@ -46,6 +46,7 @@ o.window("tandem-two", { workspace = "2 silent" })
 o.window("tandem-one", { workspace = "1" })
 o.window("tandem-three", { workspace = "3 silent" })
 o.bind("SUPER + ESCAPE", "System menu", { menu = "system" })
+o.bind("SUPER + SPACE", "Omarchy menu", { menu = "root" })
 hl.on("hyprland.start", function() hl.exec_cmd("/python/bin/python3 -m tandem.eval.vm.guest > /tmp/guest.log 2>&1") end)
 LUA
 ln -s /dev/vport*p1 /dev/tandem

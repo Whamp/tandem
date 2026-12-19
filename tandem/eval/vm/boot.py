@@ -12,7 +12,7 @@ from pathlib import Path
 KERNEL = platform.release()
 
 
-def check_host(*, shell: bool = False) -> None:
+def check_host(*, shell: bool = False, conversations: bool = False) -> None:
     """Report missing Omarchy host requirements before starting QEMU."""
     if sys.prefix == sys.base_prefix:
         raise RuntimeError("Run with the project virtual environment's Python")
@@ -40,7 +40,9 @@ def check_host(*, shell: bool = False) -> None:
             )
         ),
     ]
-    if shell:
+    if conversations:
+        required.extend(Path("/usr/bin") / tool for tool in ("omawrite", "folio", "zenity"))
+    if shell or conversations:
         required.extend(Path("/usr/bin") / tool for tool in ("quickshell", "wtype", "gio", "omacalc", "tesseract"))
         required.extend(
             (

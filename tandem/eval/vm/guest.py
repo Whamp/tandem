@@ -90,7 +90,12 @@ async def main() -> None:
 
                 try:
                     await start_terminal("three", "1c654d", 3)
-                    await run_guest_trial(channel, request)
+                    if request.get("conversation"):
+                        from tandem.eval.vm.conversation_guest import serve_conversation
+
+                        await serve_conversation(channel, request)
+                    else:
+                        await run_guest_trial(channel, request)
                 except (RuntimeError, OSError, ValueError) as exc:
                     send_message(channel, {"event": "error", "error": f"{type(exc).__name__}: {exc}"})
                     raise

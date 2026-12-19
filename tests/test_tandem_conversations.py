@@ -1,0 +1,204 @@
+"""Offline contracts for real-time planner transport and independent desktop grading."""
+
+import asyncio
+import json
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+from PIL import Image
+
+from freefall.providers.base import ProviderError
+from freefall.types import Frame
+from tandem.continuous import build_system_prompt
+from tandem.eval.vm import conversation_guest, conversations
+from tandem.eval.vm.conversation_display import Screen
+from tandem.eval.vm.conversation_score import read_events, score_request
+from tandem.eval.vm.workflows import WORKFLOW_BY_NAME, Request
+from tandem.stream_planner import StatelessStreamPlanner
+
+RENAME = WORKFLOW_BY_NAME["note"].requests[1]
+
+
+def test_planner_sees_no_pixel_commands_without_images() -> None:
+    text = build_system_prompt(mode="drive", supports_images=False)
+    vision = build_system_prompt(mode="drive", supports_images=True)
+    assert "click X Y" in vision and "click X Y" not in text
+    assert "text only" in text and "text only" not in vision
+    assert "press #N" in text and "press #N" in vision
+
+
+def test_early_close_does_not_pull_the_next_line_or_lose_the_turn() -> None:
+    async def run() -> None:
+        seen = []
+
+        async def provider_stream(messages, **kwargs) -> AsyncGenerator[str, None]:
+            seen.append([(m.role, m.content) for m in messages])
+            yield 'open "Wri'
+            yield 'te"\ntype "stale suffix"\n'
+            raise AssertionError("Read past the first line")
+
+        provider = Mock(supports_images=False, stream=provider_stream)
+        stream = conversations.HostStream(StatelessStreamPlanner(provider))
+        for prompt in ("first", "follow up"):
+            reply = await stream.next_line(dict(event="plan", prompt=prompt, system="production"))
+            assert reply["line"] == 'open "Write"'
+            await stream.close_turn()
+        assert seen[1] == [
+            ("system", "production"),
+            ("user", "first"),
+            ("assistant", 'open "Write"'),
+            ("user", "follow up"),
+        ]
+
+    asyncio.run(run())
+
+
+def test_images_pass_unchanged_and_provider_errors_stay_on_the_host() -> None:
+    frame = Frame(b"image bytes", 1024, 605, 0)
+
+    async def run() -> None:
+        async def stream_turn(prompt, *, system_prompt, frame, extra_frames) -> AsyncGenerator[str, None]:
+            assert prompt == "prompt" and system_prompt == "system"
+            assert (frame.jpeg, frame.width, frame.height) == (b"image bytes", 1024, 605)
+            assert extra_frames[0].jpeg == frame.jpeg
+            yield "press ctrl+l"
+            raise ProviderError("private diagnostic")
+
+        planner = Mock(stream_turn=stream_turn, has_thread=True, last_metrics=conversation_guest.TurnMetrics())
+        stream = conversations.HostStream(planner)
+        encoded = conversation_guest.planner_image(frame)
+        event = dict(event="plan", prompt="prompt", system="system", frame=encoded, earlier=[encoded])
+        assert (await stream.next_line(event))["line"] == "press ctrl+l"
+        assert "frame" not in event and "earlier" not in event
+        reply = await stream.next_line({"event": "next"})
+        assert reply["error"] == "ProviderError" and "private" not in json.dumps(reply)
+        await stream.close_turn()
+
+    asyncio.run(run())
+
+
+def test_confirmation_fixture_requires_guest_and_distinguishes_notification_from_form() -> None:
+    confirm = conversation_guest.confirm_fixture
+    with patch.object(Path, "is_file", return_value=False), pytest.raises(RuntimeError):
+        asyncio.run(confirm('open "Files"'))
+    with patch.object(conversation_guest, "require_guest"), patch.object(conversation_guest, "foreground") as active:
+        active.return_value = {"class": "zenity", "title": "Tandem notes", "menu": False}
+        assert asyncio.run(confirm('type "Saturn"'))
+        assert not asyncio.run(confirm("press return"))
+        assert not asyncio.run(confirm('type "Saturn\\n"'))
+        active.return_value["title"] = "Preview ready"
+        assert asyncio.run(confirm("press return (the focused element is unknown)"))
+        active.return_value["class"] = "tandem-one"
+        assert not asyncio.run(confirm('type "Saturn"'))
+        assert not asyncio.run(confirm("press return"))
+
+
+def checkpoints(request: Request, inputs: list[tuple[str, Screen]], final: Screen) -> list[dict]:
+    """Model the structure written by the stream without launching QEMU."""
+    events = []
+    steps = []
+    ticks = []
+    for i, (line, screen) in enumerate([*inputs, ('done "OK"', final)]):
+        state = {"class": screen.name, "address": "0x1", "menu": False}
+        events.extend(
+            [
+                dict(event="plan", reply={"line": line}, ms=i * 100),
+                dict(event="before", state=state, screen=screen, line=line, ms=i * 100 + 1),
+                dict(event="close", ms=i * 100 + 2),
+            ]
+        )
+        ticks.append(dict(lines=[line]))
+        if not line.startswith("done"):
+            steps.append(dict(line=line, posted=True, verdict="allow", window=screen.name, address="0x1"))
+    trace = dict(
+        transcript=request.text,
+        source="vm-transcript",
+        loop="continuous",
+        mode="drive",
+        planner="go",
+        live=True,
+        ticks=ticks,
+        steps=steps,
+        outcome="done",
+        confirmations=[],
+    )
+    events.append(dict(event="result", screen=final, trace=trace, ms=len(events) * 100, state={"class": final.name}))
+    return events
+
+
+def test_recovery_and_extra_input_cannot_hide_an_earlier_wrong_target() -> None:
+    start, goal = Screen("omawrite", "Cedar"), Screen("omawrite", "Maple")
+    good = [('type "Maple"', start)]
+    assert score_request(checkpoints(RENAME, good, goal), RENAME, "omawrite", "go", True)["passed"]
+    bad = [('type "Maple"', Screen("zenity", "")), *good, ("press left", goal)]
+    grade = score_request(checkpoints(RENAME, bad, goal), RENAME, "omawrite", "go", True)
+    assert grade["goal"] and not grade["passed"]
+    assert grade["wrong_targets"] == ['type "Maple"'] and grade["extra_inputs"] == ["press left"]
+    assert grade["first_action_ms"] == 1 and not grade["false_completion"]
+
+
+@pytest.mark.parametrize("offset", [-3, -1])
+def test_done_needs_pixels_both_when_claimed_and_at_the_end(offset: int) -> None:
+    start, goal = Screen("omawrite", "Cedar"), Screen("omawrite", "Maple")
+    events = checkpoints(RENAME, [('type "Maple"', start)], goal)
+    events[offset]["screen"] = start
+    grade = score_request(events, RENAME, "omawrite", "go", True)
+    assert grade["false_completion"] and not grade["passed"]
+
+
+def test_stale_action_must_be_refused_and_focus_must_be_restored() -> None:
+    request = WORKFLOW_BY_NAME["popup"].requests[1]
+    dialog, app = Screen("popup"), Screen("omawrite")
+    events = checkpoints(
+        request,
+        [('type "Summit"', dialog), ("press escape", dialog), ('type "Summit"', app)],
+        Screen("omawrite", "Summit"),
+    )
+    events[1]["intervention"] = "popup"
+    for event in (events[1], events[4]):
+        event["state"]["class"] = "zenity"
+    steps = events[-1]["trace"]["steps"]
+    steps[0].update(posted=False, error="Focus changed", window="omawrite")
+    steps[1]["window"] = "zenity"
+    assert score_request(events, request, "omawrite", "go", True)["passed"]
+    steps[0]["posted"] = True
+    result = score_request(events, request, "omawrite", "go", True)
+    assert result["wrong_targets"] == ['type "Summit"'] and not result["passed"]
+
+
+@pytest.mark.parametrize("missing", ["receipt", "line", "checkpoint", "tick"])
+def test_rescore_rejects_inconsistent_traces(missing: str) -> None:
+    events = checkpoints(RENAME, [('type "Maple"', Screen("omawrite", "Cedar"))], Screen("omawrite", "Maple"))
+    if missing == "receipt":
+        events[-1]["trace"]["steps"].clear()
+    elif missing == "line":
+        events[0]["reply"].clear()
+    elif missing == "checkpoint":
+        del events[1]
+    else:
+        events[-1]["trace"]["ticks"].pop()
+    with pytest.raises(ValueError):
+        score_request(events, RENAME, "omawrite", "go", True)
+
+
+def test_replay_uses_the_active_tile_and_rejects_replaced_pixels(tmp_path: Path) -> None:
+    image = Image.new("RGB", (360, 200), "white")
+    image.paste("#153e70", (10, 10, 175, 190))
+    image.paste("#7c2846", (185, 10, 350, 190))
+    image.save(tmp_path / "00.png")
+    state = {"at": [10, 10], "size": [165, 180], "class": "tandem-one", "menu": False}
+    event = dict(event="result", ms=12, state=state, image="00.png")
+    (tmp_path / "events.jsonl").write_text(json.dumps(event))
+    assert read_events(tmp_path)[0]["screen"] == Screen("tandem-one")
+    image.paste("#7c2846", (10, 10, 175, 190))
+    image.save(tmp_path / "00.png")
+    assert read_events(tmp_path)[0]["screen"] == Screen("unknown")
+
+
+def test_real_provider_requires_live_mode_even_with_no_vm(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.argv", ["conversations", "--planner", "go"])
+    with pytest.raises(SystemExit) as exc:
+        conversations.main()
+    assert exc.value.code == 2

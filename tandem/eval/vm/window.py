@@ -12,12 +12,13 @@ from tandem.stream_planner import LoopPlanner, TurnMetrics
 
 
 class FocusPlanner:
-    """Open the second terminal by class and wait for fresh visual feedback."""
+    """Perform one fixture action on the current desktop and observe its result."""
 
     name = "fixture-focus"
     supports_images = True
 
-    def __init__(self) -> None:
+    def __init__(self, action: str = 'open "tandem-two"') -> None:
+        self.action = action
         self.last_metrics = TurnMetrics()
         self.before = b""
         self.changed = False
@@ -43,7 +44,7 @@ class FocusPlanner:
             raise RuntimeError("No focused window image")
         if not self.before:
             self.before = frame.jpeg
-            yield 'open "tandem-two"'
+            yield self.action
         else:
             self.changed = frame.jpeg != self.before
             yield 'done "Checked window"'

@@ -92,6 +92,8 @@ def record_environment(output: Path, live: bool, *, planner: str | None = None, 
     if planner:
         packages.extend(("quickshell", "wtype", "omacalc", "tesseract", "tesseract-data-eng"))
         settings["planner"] = planner
+    if settings.get("conversations"):
+        packages.extend(("omawrite", "folio", "zenity"))
     info = {
         "live": live,
         "kernel": KERNEL,
