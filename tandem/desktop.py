@@ -71,6 +71,12 @@ class OmarchyClient:
         self.lock = asyncio.Lock()
 
     def event(self, kind, **fields):
+        if kind == "turn_done":
+            timing = getattr(getattr(self.brain, "provider", None), "timing", None)
+            fields.update(
+                cached_tokens=getattr(timing, "cached_tokens", None),
+                reasoning_tokens=getattr(timing, "reasoning_tokens", None),
+            )
         if kind in {
             "turn",
             "decision_error",

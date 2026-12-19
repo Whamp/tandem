@@ -858,6 +858,8 @@ class ChatGPTProvider:
                     text.append(str(params.get("delta") or ""))
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
+                    self.timing.cached_tokens = last.get("cachedInputTokens")
+                    self.timing.reasoning_tokens = last.get("reasoningOutputTokens")
                     self.timing.input_tokens = last.get("inputTokens", self.timing.input_tokens)
                     self.timing.output_tokens = last.get("outputTokens", self.timing.output_tokens)
                 elif method == "error" and not params.get("willRetry"):

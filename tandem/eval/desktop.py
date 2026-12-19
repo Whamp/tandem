@@ -64,9 +64,15 @@ async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, s
                 prompts = {name: p for name, (p, _) in cases().items()}
             for task, prompt in prompts.items():
                 start = perf_counter()
-                answer = await plan(prompt, model=model, effort=effort, terra=terra)
+                usage = {}
+                answer = await plan(prompt, model=model, effort=effort, terra=terra, usage=usage)
                 row = dict(
-                    task=task, model=model, effort=effort, answer=answer, ms=round(1000 * (perf_counter() - start), 1)
+                    task=task,
+                    model=model,
+                    effort=effort,
+                    answer=answer,
+                    usage=usage,
+                    ms=round(1000 * (perf_counter() - start), 1),
                 )
                 print(json.dumps(row), file=log, flush=True)
         finally:

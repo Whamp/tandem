@@ -462,7 +462,7 @@ def test_continuous_loop_multi_tick_and_warm_followup_skips_jev() -> None:
         planner = ScriptedLoopPlanner(
             [
                 ["press w"],
-                ['done "Showing week of Dec 14-20"'],
+                ['done "Showing week of Dec 14-20"', "press left"],
                 ["press right"],
                 ['done "Showing week of Dec 21-27"'],
             ]
@@ -506,6 +506,8 @@ def test_continuous_loop_multi_tick_and_warm_followup_skips_jev() -> None:
                 assert posted.await_count == 1
                 assert traces[-1]["outcome"] == "done"
                 assert "Dec 14-20" in statuses[-1]
+                assert traces[-1]["usage"]["total"]["input_tokens"] == 19400
+                assert traces[-1]["usage"]["planner"]["calls"] == 2
 
                 # Warm follow-up also bypasses Jev AND skips resending unchanged screenshot!
                 await loop.submit_speech("What about next week?", stt_ms=35, wait=True)

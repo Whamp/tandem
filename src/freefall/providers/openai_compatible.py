@@ -114,6 +114,8 @@ class OpenAICompatibleProvider:
             if usage:
                 self.timing.input_tokens = usage.get("prompt_tokens")
                 self.timing.output_tokens = usage.get("completion_tokens")
+                self.timing.cached_tokens = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+                self.timing.reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         self.timing.mark_done()
 
 

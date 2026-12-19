@@ -23,6 +23,7 @@ from tandem.eval.vm.display import Display, highlighted_menu_row, observe_displa
 from tandem.eval.vm.host import guest_session, read_display, record_environment, sample_workspace
 from tandem.eval.vm.protocol import read_message, send_message
 from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, screen_route
+from tandem.usage import totals
 from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner, TurnMetrics
 
 MODELS = {"scripted": "scripted", "go": DEEPSEEK, "terra": TERRA}
@@ -48,6 +49,7 @@ async def plan_turn(planner: LoopPlanner, event: dict, display: Display) -> dict
     event["system"] += "\n\n" + DESKTOP
     start = perf_counter()
     reply: dict = {}
+    previous = planner.last_metrics
     try:
         async with asyncio.timeout(60):
             reply["lines"] = [
@@ -56,7 +58,8 @@ async def plan_turn(planner: LoopPlanner, event: dict, display: Display) -> dict
     except (ProviderError, OSError, httpx.HTTPError) as exc:
         # Never execute a partial reply or copy provider diagnostics into the guest.
         reply.update(lines=[], error=type(exc).__name__)
-    reply.update(metrics=asdict(planner.last_metrics), elapsed_ms=round(1000 * (perf_counter() - start)))
+    metrics = planner.last_metrics if planner.last_metrics is not previous else TurnMetrics()
+    reply.update(metrics=asdict(metrics), elapsed_ms=round(1000 * (perf_counter() - start)))
     return reply
 
 
@@ -173,6 +176,7 @@ def evaluate_run(output: Path, *, replay: bool) -> list[dict]:
                     route=route,
                     turns=len(plans),
                     planner_ms=elapsed,
+                    usage=totals(plan.get("metrics", {}) for plan in plans),
                 )
             )
             status = "BLOCKED" if blocked else "FAIL" if grade.reason else "PASS"

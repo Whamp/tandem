@@ -30,9 +30,11 @@ class TurnMetrics:
     first_token_ms: int | None = None
     first_line_ms: int | None = None
     turn_ms: int = 0
-    cached_tokens: int = 0
-    input_tokens: int = 0
-    output_tokens: int = 0
+    cached_tokens: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    images: int = 0
     sent_image: bool = False
     thread_turns: int = 0
     thread_rotated: bool = False
@@ -238,7 +240,7 @@ class PersistentTerraSession:
             sent_image = True
         items.append({"type": "text", "text": text, "text_elements": []})
 
-        metrics = TurnMetrics(sent_image=sent_image, thread_rotated=rotated)
+        metrics = TurnMetrics(sent_image=sent_image, images=len(items) - 1, thread_rotated=rotated)
         self.last_metrics = metrics
         started_at = perf_counter()
 
@@ -299,9 +301,10 @@ class PersistentTerraSession:
                             yield cleaned
                 elif method == "thread/tokenUsage/updated":
                     last = (params.get("tokenUsage") or {}).get("last") or {}
-                    metrics.cached_tokens = int(last.get("cachedInputTokens") or metrics.cached_tokens)
-                    metrics.input_tokens = int(last.get("inputTokens") or metrics.input_tokens)
-                    metrics.output_tokens = int(last.get("outputTokens") or metrics.output_tokens)
+                    metrics.cached_tokens = last.get("cachedInputTokens")
+                    metrics.input_tokens = last.get("inputTokens")
+                    metrics.output_tokens = last.get("outputTokens")
+                    metrics.reasoning_tokens = last.get("reasoningOutputTokens")
                 elif method == "error" and not params.get("willRetry"):
                     err = params.get("error") or {}
                     self.reset()
@@ -323,7 +326,7 @@ class PersistentTerraSession:
                     metrics.first_line_ms = round((perf_counter() - started_at) * 1000)
                 yield trailing
             self._thread_turns += 1
-            self._last_input_tokens = metrics.input_tokens
+            self._last_input_tokens = metrics.input_tokens or 0
             metrics.thread_turns = self._thread_turns
         except TimeoutError as exc:
             self.reset()
@@ -351,7 +354,6 @@ class StatelessStreamPlanner:
         self.supports_images = bool(getattr(provider, "supports_images", False))
         self.max_history_turns = max_history_turns
         self._history: list[Message] = []
-        self._last_image_jpeg: bytes | None = None
         self._turns: int = 0
         self.last_metrics = TurnMetrics()
 
@@ -365,11 +367,10 @@ class StatelessStreamPlanner:
 
     @property
     def has_thread(self) -> bool:
-        return bool(self._history)
+        return bool(self._history) and self._turns < self.max_history_turns
 
     def reset(self) -> None:
         self._history.clear()
-        self._last_image_jpeg = None
         self._turns = 0
 
     async def stream_turn(
@@ -380,28 +381,23 @@ class StatelessStreamPlanner:
         frame: Frame | None = None,
         extra_frames: tuple[Frame, ...] = (),
     ) -> AsyncGenerator[str, None]:
+        if not self.has_thread:
+            self.reset()
         sent_image = False
         images_list: list[Frame] = []
         if self.supports_images:
             if not self._history and extra_frames:
                 images_list.extend(prev for prev in extra_frames if prev.jpeg and not prev.meta.get("password"))
-            if (
-                frame is not None
-                and frame.jpeg
-                and not frame.meta.get("password")
-                and frame.jpeg != self._last_image_jpeg
-            ):
+            if frame is not None and frame.jpeg and not frame.meta.get("password"):
                 images_list.append(frame)
-                self._last_image_jpeg = frame.jpeg
                 sent_image = True
         images = tuple(images_list)
 
         self._history.append(Message("user", text))
-        if len(self._history) > self.max_history_turns * 2:
-            self._history = self._history[-(self.max_history_turns * 2) :]
 
         messages = [Message("system", system_prompt), *self._history]
-        metrics = TurnMetrics(sent_image=sent_image)
+        metrics = TurnMetrics(sent_image=sent_image, images=len(images))
+        old_timing = getattr(self.provider, "timing", None)
         self.last_metrics = metrics
         started_at = perf_counter()
         buf = ""
@@ -433,4 +429,10 @@ class StatelessStreamPlanner:
             if emitted:
                 self._history.append(Message("assistant", "\n".join(emitted)))
         finally:
+            timing = getattr(self.provider, "timing", None)
+            if timing is not None and timing is not old_timing:
+                metrics.input_tokens = timing.input_tokens
+                metrics.output_tokens = timing.output_tokens
+                metrics.cached_tokens = timing.cached_tokens
+                metrics.reasoning_tokens = timing.reasoning_tokens
             metrics.turn_ms = round((perf_counter() - started_at) * 1000)

@@ -1,4 +1,4 @@
-"""Fireworks Nexus planner for text-only desktop control."""
+"""Fireworks Nexus planner for desktop control."""
 
 import os
 
@@ -9,9 +9,8 @@ BASE_URL = "https://api.fireworks.ai/inference/v1"
 
 
 class FireworksPlanner(OpenAICompatibleProvider):
-    supports_images = False
-
-    def __init__(self):
+    def __init__(self, *, vision=False):
+        self.supports_images = vision
         super().__init__(
             f"accounts/fireworks/routers/{FIREWORKS}",
             os.getenv("FIREWORKS_NEXUS_API_KEY"),
@@ -21,4 +20,4 @@ class FireworksPlanner(OpenAICompatibleProvider):
 
     def payload(self, messages, images, max_tokens):
         # Fireworks counts reasoning against the same limit as the visible command.
-        return super().payload(messages, (), max(max_tokens, 4096))
+        return super().payload(messages, images if self.supports_images else (), max(max_tokens, 4096))

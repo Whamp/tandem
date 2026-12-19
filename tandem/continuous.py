@@ -34,11 +34,13 @@ from freefall.server.session import Session
 from freefall.types import Frame
 from tandem import screen, t3
 from tandem.native_hub import NativeHub
+from tandem.control_updates import ControlUpdates
 from tandem.decisions import DecisionService, DesktopDecider
 from tandem.inputs import HeldInputs, execute_input
 from tandem.omarchy import Confirmation, ask_user
 from tandem.perception import EarlierScreens, ScreenWatcher, pixel_patch_changed
-from tandem.stream_planner import LoopPlanner
+from tandem.stream_planner import LoopPlanner, TurnMetrics
+from tandem.usage import task_usage
 
 WAKE_RE = re.compile(r"\b(?:hey|okay|ok)?\s*tandem\b", re.I)
 DEFAULT_WARM_WINDOW_S = 30.0
@@ -74,6 +76,7 @@ done "short summary"             (task complete or question answered; ends activ
 noop                             (no action needed; use for background chatter or commentary not addressed to you)
 
 How to work:
+- Controls FULL replaces all controls (empty clears them). DIFF updates by ID: + adds or replaces, - removes. UNCHANGED retains the list.
 - Act immediately and concisely. Emit only the next 1-3 confident commands, then stop; you immediately get the updated screen and receipts on the next tick.
 - Use keyboard shortcuts and native tools when faster and cleaner than clicking.
 - Prefer listed #N controls when clear, OR click X Y directly on the screenshot whenever controls are absent, unclear, or an earlier #N press failed or had no effect.
@@ -237,7 +240,7 @@ class ContinuousLoop:
         self._last_interaction_at: float = -1e9
         self._last_user_request: str = ""
         self._last_windows_json: str = ""
-        self._last_elements_key: tuple[str, int, int] | None = None
+        self._controls = ControlUpdates()
         self._sent_static_context: bool = False
         self._system_prompt: str = build_system_prompt(
             t3_available=self.t3.available,
@@ -390,7 +393,7 @@ class ContinuousLoop:
         if fresh_thread or not self._sent_static_context:
             self._sent_static_context = True
             self._last_windows_json = ""
-            self._last_elements_key = None
+            self._controls = ControlUpdates()
             lines.append(f"Mode: {self.session.mode}")
             if self.names:
                 lines.append("App aliases: " + json.dumps(self.names, ensure_ascii=False))
@@ -421,13 +424,10 @@ class ContinuousLoop:
                 if summary != self._last_windows_json or tick == 1:
                     self._last_windows_json = summary
                     lines.append(f"Open windows: {summary}")
-            el_key = (view.table.table, len(view.table.elements), view.frame.seq if view.table.elements else 0)
-            if view.table.elements and el_key[:2] != (self._last_elements_key or (None, None))[:2]:
-                self._last_elements_key = el_key
-                el_lines = view.table.lines()[:80]
-                lines.append("Controls (untrusted):\n" + "\n".join(el_lines))
+            lines.append(self._controls.render(win.get("address"), view.table.lines()[:80]))
         else:
             lines.append("Window: unavailable")
+            lines.append(self._controls.render(None, []))
 
         if receipts:
             formatted = [
@@ -617,7 +617,6 @@ class ContinuousLoop:
             repeat_count = 0
             error_streak = 0
             final_message = ""
-            current_speech: str | None = transcript
 
             for tick in range(1, self.max_ticks + 1):
                 if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
@@ -632,13 +631,12 @@ class ContinuousLoop:
                     if fresh_thread and earlier:
                         earlier_frames = tuple(item.frame for item in earlier)
                 prompt = self._format_tick_prompt(
-                    speech=current_speech,
+                    speech=transcript if tick == 1 or fresh_thread else None,
                     interrupted=False,
                     view=view,
                     receipts=receipts,
                     tick=tick,
                 )
-                current_speech = None
                 receipts = []
 
                 tick_start = perf_counter()
@@ -651,63 +649,70 @@ class ContinuousLoop:
                 before_seq = view.frame.seq if view is not None else 0
                 before_jpeg = view.frame.jpeg if view is not None else b""
 
-                async with aclosing(
-                    self.planner.stream_turn(
-                        prompt,
-                        system_prompt=self._system_prompt,
-                        frame=view.frame if view is not None else None,
-                        extra_frames=earlier_frames,
-                    )
-                ) as line_stream:
-                    async for line in line_stream:
-                        if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
-                            record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
-                            return
-                        tick_lines.append(line)
-                        if "first_action_ms" not in record and line.lower() != "noop":
-                            record["first_action_ms"] = stt_ms + round((perf_counter() - started) * 1000)
-                        receipt, term, stop_turn = await self._execute_command(
-                            line,
-                            view,
-                            gate,
-                            record,
-                            transcript,
-                            ticket=ticket,
+                previous_metrics = self.planner.last_metrics
+                try:
+                    async with aclosing(
+                        self.planner.stream_turn(
+                            prompt,
+                            system_prompt=self._system_prompt,
+                            frame=view.frame if view is not None else None,
+                            extra_frames=earlier_frames,
                         )
-                        receipts.append(receipt)
-                        if receipt.mutated:
-                            tick_mutated = True
-                        if receipt.opened:
-                            tick_opened = True
-                        if line.startswith("native "):
-                            tick_had_native = True
-                        if line.startswith("say "):
-                            tick_said = receipt.detail
-                        if term is not None:
-                            terminal_msg = term
-                        if stop_turn:
-                            await self.planner.interrupt()
-                            break
+                    ) as line_stream:
+                        async for line in line_stream:
+                            if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
+                                record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
+                                return
+                            if terminal_msg is not None:
+                                # Consume final usage events without dispatching anything after done.
+                                continue
+                            tick_lines.append(line)
+                            if "first_action_ms" not in record and line.lower() != "noop":
+                                record["first_action_ms"] = stt_ms + round((perf_counter() - started) * 1000)
+                            receipt, term, stop_turn = await self._execute_command(
+                                line,
+                                view,
+                                gate,
+                                record,
+                                transcript,
+                                ticket=ticket,
+                            )
+                            receipts.append(receipt)
+                            if receipt.mutated:
+                                tick_mutated = True
+                            if receipt.opened:
+                                tick_opened = True
+                            if line.startswith("native "):
+                                tick_had_native = True
+                            if line.startswith("say "):
+                                tick_said = receipt.detail
+                            if term is not None:
+                                terminal_msg = term
+                            if stop_turn and term is None:
+                                await self.planner.interrupt()
+                                break
 
-                metrics = self.planner.last_metrics
-                if metrics.thread_rotated:
-                    self._sent_static_context = False
-                    self._last_windows_json = ""
-                    self._last_elements_key = None
+                finally:
+                    metrics = self.planner.last_metrics
+                    if metrics is previous_metrics:
+                        metrics = TurnMetrics()
 
-                record["ticks"].append(
-                    {
-                        "tick": tick,
-                        "lines": tick_lines,
-                        "first_token_ms": metrics.first_token_ms,
-                        "first_line_ms": metrics.first_line_ms,
-                        "turn_ms": metrics.turn_ms,
-                        "cached_tokens": metrics.cached_tokens,
-                        "input_tokens": metrics.input_tokens,
-                        "sent_image": metrics.sent_image,
-                        "elapsed_ms": round((perf_counter() - tick_start) * 1000),
-                    }
-                )
+                    record["ticks"].append(
+                        {
+                            "tick": tick,
+                            "lines": tick_lines,
+                            "first_token_ms": metrics.first_token_ms,
+                            "first_line_ms": metrics.first_line_ms,
+                            "turn_ms": metrics.turn_ms,
+                            "cached_tokens": metrics.cached_tokens,
+                            "input_tokens": metrics.input_tokens,
+                            "output_tokens": metrics.output_tokens,
+                            "reasoning_tokens": metrics.reasoning_tokens,
+                            "images": metrics.images,
+                            "sent_image": metrics.sent_image,
+                            "elapsed_ms": round((perf_counter() - tick_start) * 1000),
+                        }
+                    )
 
                 if terminal_msg is not None:
                     if terminal_msg == "" and any(r.detail == "noop" for r in receipts):
@@ -791,5 +796,8 @@ class ContinuousLoop:
             with suppress(RuntimeError, OSError, ValueError):
                 await self.held.release()
             record["total_after_detection_ms"] = stt_ms + round((perf_counter() - started) * 1000)
+            record["usage"] = task_usage(record)
+            if record["outcome"] in ("interrupted", "failed"):
+                self._sent_static_context = False
             if self.on_trace:
                 self.on_trace(voice_id, record)
