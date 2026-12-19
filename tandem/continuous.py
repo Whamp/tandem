@@ -35,7 +35,7 @@ from tandem import screen, t3
 from tandem.native_hub import NativeHub
 from tandem.decisions import DecisionService, DesktopDecider
 from tandem.inputs import HeldInputs, execute_input
-from tandem.omarchy import ask_user
+from tandem.omarchy import Confirmation, ask_user
 from tandem.perception import EarlierScreens, ScreenWatcher, pixel_patch_changed
 from tandem.stream_planner import LoopPlanner
 
@@ -132,6 +132,7 @@ class _LoopSessionBridge:
     stop: KillSwitch
     native_hub: NativeHub
     get_window_address: Callable[[], str]
+    confirm: Confirmation | None = None
     confirmations: list[dict[str, Any]] = field(default_factory=list)
     session: Session | None = None
 
@@ -149,7 +150,7 @@ class _LoopSessionBridge:
                     summary = confirmed
         self.status("Waiting for confirmation…")
         target_addr = self.get_window_address()
-        approved = await ask_user(summary)
+        approved = await (self.confirm or ask_user)(summary)
         if approved and target_addr and not self.stop.stopped:
             for _ in range(6):
                 with suppress(RuntimeError, OSError, ValueError):
@@ -182,6 +183,7 @@ class ContinuousLoop:
         warm_window_s: float = DEFAULT_WARM_WINDOW_S,
         max_ticks: int = DEFAULT_MAX_TICKS,
         require_addressed_when_cold: bool = True,
+        confirm: Confirmation | None = None,
     ) -> None:
         self.planner = planner
         self.names = names
@@ -203,6 +205,7 @@ class ContinuousLoop:
             stop=stop,
             native_hub=self.native,
             get_window_address=self._current_window_address,
+            confirm=confirm,
         )
         self.session: _LoopSession = _LoopSession(Config(decider="local"), self._bridge)
         self.session.platform = "linux"

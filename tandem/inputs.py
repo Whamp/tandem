@@ -8,7 +8,7 @@ from pathlib import Path
 from freefall.commands import Command
 from freefall.safety.killswitch import KillSwitch
 from tandem.intent import TARGETS
-from tandem.omarchy import Destination, command, cua, destination
+from tandem.omarchy import Destination, command, cua, destination, launch_app
 from tandem.screen import Snapshot, accessible, active_window, controls
 
 
@@ -52,7 +52,7 @@ async def open_target(name, names, windows, stop):
         if not matches:
             path = installed_apps().get(name.casefold())
             if path and not stop.stopped:
-                await command("gio", "launch", str(path))
+                await launch_app("gio", "launch", str(path))
                 return
         if len(matches) != 1:
             raise ValueError("No unique app or window")

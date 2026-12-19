@@ -14,6 +14,8 @@ share usr /usr
 unset LD_LIBRARY_PATH
 export PATH=/usr/bin:/usr/share/omarchy/bin
 ln -s /usr/bin/sh /bin/sh
+# Bash process substitution in Omarchy's plugin discovery opens /dev/fd/N.
+ln -s /proc/self/fd /dev/fd
 ln -s /usr/lib/modules /lib/modules
 mkdir -p /project/{tandem,freefall} /var/{tmp,cache,log} /run/{user/1000,dbus} /dev/{shm,pts} /etc/fonts /home/qa/.config/hypr
 share tandem /project/tandem
@@ -33,6 +35,7 @@ dbus-uuidgen --ensure=/etc/machine-id
 udevadm trigger
 udevadm settle
 export HOME=/home/qa USER=qa XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd
+export OMARCHY_PATH=/usr/share/omarchy QT_QPA_PLATFORM=wayland
 export PYTHONPATH=/project:/packages PYTHONDONTWRITEBYTECODE=1
 cat > "$HOME/.config/hypr/hyprland.lua" <<'LUA'
 dofile("/usr/share/omarchy/default/hypr/bootstrap.lua")
@@ -41,14 +44,21 @@ require("default.hypr.monitors")
 require("default.hypr.toggles.no-animations")
 o.window("tandem-two", { workspace = "2 silent" })
 o.window("tandem-one", { workspace = "1" })
+o.window("tandem-three", { workspace = "3 silent" })
+o.bind("SUPER + ESCAPE", "System menu", { menu = "system" })
 hl.on("hyprland.start", function() hl.exec_cmd("/python/bin/python3 -m tandem.eval.vm.guest > /tmp/guest.log 2>&1") end)
 LUA
-chown -R 1000:1000 "$HOME" "$XDG_RUNTIME_DIR" /dev/ttyS1
+ln -s /dev/vport*p1 /dev/tandem
+chown -R 1000:1000 "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
-stty -F /dev/ttyS1 raw -echo
 export SEATD_VTBOUND=0
-chown 1000:1000 /dev/dri/card*
+chown 1000:1000 /dev/dri/card* /dev/tandem
 seatd -g qa &
+for ((i=0; i<100; i++)); do
+    [[ -S /run/seatd.sock ]] && break
+    sleep 0.05
+done
+[[ -S /run/seatd.sock ]] || { echo "seatd did not start"; exit 1; }
 touch /run/tandem-vm /tmp/guest.log
 chown 1000:1000 /tmp/guest.log
 tail -F /tmp/guest.log &

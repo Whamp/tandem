@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image
 
-COLORS = {1: (21, 62, 112), 2: (124, 40, 70)}
+COLORS = {1: (21, 62, 112), 2: (124, 40, 70), 3: (28, 101, 77)}
 
 
 @dataclass(frozen=True)
@@ -31,9 +31,9 @@ class WorkspaceCase:
         """Dry runs must stay on the starting workspace."""
         return self.visible if live else 1
 
-    def accepts(self, receipt: dict, seen: int | None, live: bool) -> bool:
+    def accepts(self, receipt: dict, seen: int | None, live: bool, *, prior: int = 1) -> bool:
         """Require independent visual evidence even on a positive receipt."""
-        if seen != self.expected(live):
+        if seen != self.expected(live) or not isinstance(receipt, dict):
             return False
         if self.name == "focus":
             steps = receipt.get("steps") or []
@@ -41,18 +41,35 @@ class WorkspaceCase:
                 receipt.get("image") is True
                 and receipt.get("changed") is live
                 and receipt.get("outcome") == ("done" if live else "dry-run")
+                and isinstance(steps, list)
                 and len(steps) == 1
+                and isinstance(steps[0], dict)
                 and steps[0].get("line") == 'open "tandem-two"'
                 and steps[0].get("posted") is live
+                and steps[0].get("verdict", "allow") == "allow"
+                and "error" not in receipt
                 and "error" not in steps[0]
             )
         if self.target is None:
             return receipt == {"unmatched": True}
-        if receipt.get("target") != f"Workspace {self.target}":
+        target = f"Workspace {self.target}"
+        if receipt.get("target") != target or receipt.get("expected", target) != target:
+            return False
+        if receipt.get("before", f"Workspace {prior}") != f"Workspace {prior}":
+            return False
+        if receipt.get("after", f"Workspace {seen}") != f"Workspace {seen}":
             return False
         if self.name == "stop":
-            return receipt.get("stopped") is True and receipt.get("verified") is False
-        return "error" not in receipt and receipt.get("verified") is self.request(live)["live"]
+            return (
+                receipt.get("stopped") is True
+                and receipt.get("verified") is False
+                and receipt.get("error", "Stopped") == "Stopped"
+            )
+        return (
+            "error" not in receipt
+            and not receipt.get("stopped")
+            and receipt.get("verified") is self.request(live)["live"]
+        )
 
 
 CASES = (
@@ -76,12 +93,15 @@ def visible_workspace(image: Image.Image) -> int | None:
 def rescore_run(output: Path) -> None:
     """Reject incomplete routes and recompute verdicts from the saved frames."""
     live = json.loads((output / "run.json").read_text())["live"]
+    if not isinstance(live, bool):
+        raise ValueError("Invalid live mode")
     with Image.open(output / "00-start.png") as frame:
         if visible_workspace(frame) != 1:
             raise ValueError("Invalid starting workspace")
     lines = (output / "results.jsonl").read_text().splitlines()
     if len(lines) != len(CASES):
         raise ValueError(f"Expected {len(CASES)} steps, found {len(lines)}")
+    prior = 1
     for i, (case, line) in enumerate(zip(CASES, lines, strict=True), 1):
         row = json.loads(line)
         with Image.open(output / f"{i:02}-{case.name}.png") as frame:
@@ -89,8 +109,9 @@ def rescore_run(output: Path) -> None:
         if (
             row["case"] != case.name
             or row["request"] != case.request(live)
-            or not case.accepts(row["receipt"], seen, live)
+            or not case.accepts(row["receipt"], seen, live, prior=prior)
             or row["visible"] != seen
         ):
             raise ValueError(f"{case.name} failed with workspace {seen}")
+        prior = case.expected(live)
         print(case.name, "PASS", "workspace", seen)

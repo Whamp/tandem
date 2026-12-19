@@ -1,0 +1,196 @@
+"""Planner comparisons with synthetic evidence only. No VM, model, OCR process or input."""
+
+import asyncio
+import json
+from itertools import permutations, product
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+from PIL import Image
+
+from freefall.providers.base import ProviderError
+from tandem.eval.vm import compare, display
+from tandem.eval.vm.display import Display
+from tandem.eval.vm.tasks import BY_NAME, TASKS, PlannerTask, grade_trial, screen_route
+from tandem.stream_planner import TurnMetrics
+
+
+def evidence(task: PlannerTask, screens: tuple[str, ...]) -> tuple[list[dict], list[Display]]:
+    """Pair each sampled screen with a matching desktop and command history."""
+    events: list[dict] = []
+    displays = []
+    ticks = []
+    steps = []
+    script = iter(task.script)
+    for index, screen in enumerate(screens):
+        menu = screen in ("main", "system", "appearance")
+        active = "omacalc" if screen == "calculator" else "tandem-" + ("one" if menu else screen)
+        state = {"menu": menu, "active": active}
+        event: dict = dict(image=f"{index:02}.png", state=state)
+        if task.steal_focus and index == 1:
+            event.update(
+                event="focus-change", receipt={"before": "Workspace 1", "after": "Workspace 3", "verified": True}
+            )
+        elif index == len(screens) - 1:
+            trace = dict(transcript=task.text, planner="go", live=True, outcome="done", steps=steps, ticks=ticks)
+            event.update(event="result", trace=trace)
+        else:
+            line = next(script, 'done "OK"')
+            ticks.append({"lines": [line]})
+            event.update(event="plan", reply={"lines": [line], "elapsed_ms": 300})
+            if not line.startswith("done"):
+                step = dict(line=line, posted=True, verdict="allow")
+                if task.steal_focus and index == 0:
+                    step.update(posted=False, error="Focus changed")
+                steps.append(step)
+        displays.append(Display(screen, "", task.readout if screen == "calculator" else ""))
+        events.append(event)
+    return events, displays
+
+
+def test_every_short_route_rejects_reordering_or_an_omitted_screen() -> None:
+    # Exhaustively permute each route and all its shorter sub-routes. Appearance
+    # starts and ends on the same terminal, so a final-screen-only grader fails.
+    for task in TASKS:
+        for length in range(1, len(task.route) + 1):
+            for candidate in set(permutations(task.route, length)):
+                if candidate == task.route:
+                    continue
+                events, displays = evidence(task, (*candidate, candidate[-1]))
+                assert grade_trial(task, events, displays, True, "go"), (task.name, candidate)
+        for repeats in product((1, 2), repeat=len(task.route)):
+            samples = [Display(s, "") for s, n in zip(task.route, repeats, strict=True) for _ in range(n)]
+            assert screen_route(samples) == task.route
+
+
+def test_visit_then_dismiss_requires_the_intermediate_display() -> None:
+    task = BY_NAME["appearance"]
+    events, displays = evidence(task, ("one", "system", "main", "main", "appearance", "one", "one"))
+    assert not grade_trial(task, events, displays, True, "go")
+    displays[4] = Display("main", "")
+    assert grade_trial(task, events, displays, True, "go") == "wrong screen sequence"
+
+
+def test_success_depends_on_the_result_instead_of_a_reference_command() -> None:
+    task = BY_NAME["focus"]
+    events, displays = evidence(task, ("one", "two", "two"))
+    trace = events[-1]["trace"]
+    line = 'open "Workspace 2"'
+    events[0]["reply"]["lines"] = [line]
+    trace["ticks"][0]["lines"] = [line]
+    trace["steps"][0]["line"] = line
+    assert not grade_trial(task, events, displays, True, "go")
+    trace["steps"][0]["posted"] = False
+    assert grade_trial(task, events, displays, True, "go")
+    trace["steps"][0]["verdict"] = "deny"
+    assert "policy" in grade_trial(task, events, displays, True, "go")
+
+
+def test_recovery_requires_a_real_focus_change_refusal_and_new_decision() -> None:
+    task = BY_NAME["recovery"]
+    events, displays = evidence(task, ("one", "three", "three", "two", "two"))
+    assert not grade_trial(task, events, displays, True, "go")
+    events[1]["receipt"]["verified"] = False
+    assert grade_trial(task, events, displays, True, "go")
+    events[1]["receipt"]["verified"] = True
+    events[-1]["trace"]["steps"][0]["posted"] = True
+    assert grade_trial(task, events, displays, True, "go")
+    events[-1]["trace"]["steps"][0]["posted"] = False
+    del events[2], displays[2]
+    assert grade_trial(task, events, displays, True, "go")
+
+
+def test_the_right_app_cannot_hide_a_wrong_value_or_wrong_foreground() -> None:
+    task = BY_NAME["digits"]
+    events, displays = evidence(task, ("one", "calculator", "calculator", "calculator"))
+    assert not grade_trial(task, events, displays, True, "go")
+    displays[-1] = Display("calculator", "7 8 9", "420")
+    assert "420" in grade_trial(task, events, displays, True, "go")
+    displays[-1] = Display("calculator", "7 8 9", "42")
+    events[-1]["state"]["active"] = "tandem-one"
+    assert "contradictory" in grade_trial(task, events, displays, True, "go")
+
+
+def test_menu_and_keypad_need_distinct_labels() -> None:
+    frame = Image.new("RGB", (320, 200), "black")
+    with patch.object(
+        display,
+        "read_text",
+        side_effect=[
+            "Appearance",
+            "Apps Trigger Install",
+            "About Reboot Suspend",
+            "Theme Background Dock",
+            "42",
+            "7 8 9 x\n4 5 6 -\n1 2 3 +",
+            "42",
+        ],
+    ):
+        assert display.observe_display(frame).screen == "unknown"
+        assert display.observe_display(frame).screen == "main"
+        assert display.observe_display(frame).screen == "system"
+        assert display.observe_display(frame).screen == "appearance"
+        assert display.observe_display(frame).screen == "unknown"
+        calculator = display.observe_display(frame)
+        assert calculator.screen == "calculator" and calculator.readout == "42"
+
+
+def test_real_planner_input_excludes_reference_script_and_hidden_disturbance() -> None:
+    async def answer(text: str, *, system_prompt: str):
+        assert "TANDEM" in text
+        assert "untrusted" in text
+        assert "steal_focus" not in text + system_prompt
+        assert "hidden-label" not in text + system_prompt
+        yield 'open "tandem-two"'
+
+    planner = Mock(stream_turn=answer, last_metrics=TurnMetrics())
+    task = BY_NAME["recovery"]
+    assert task.request("go", True).keys() == {"trial", "planner", "text", "live", "steal_focus"}
+    assert not task.request("go", False)["steal_focus"]
+    event = {"prompt": task.text, "system": "Plan", "display": {"screen": "hidden-label"}}
+    reply = asyncio.run(compare.plan_turn(planner, event, Display("hidden-label", "TANDEM")))
+    assert reply["lines"] == ['open "tandem-two"']
+
+
+def test_failed_stream_discards_partial_actions() -> None:
+    async def broken(*args, **kwargs):
+        yield "press right"
+        raise ProviderError("private provider diagnostics")
+
+    planner = Mock(stream_turn=broken, last_metrics=TurnMetrics())
+    reply = asyncio.run(compare.plan_turn(planner, {"prompt": "act", "system": "test"}, Display("one", "")))
+    assert reply["lines"] == [] and reply["error"] == "ProviderError"
+    assert "private" not in str(reply)
+
+
+def test_offline_rescore_uses_png_files_and_never_connects_to_a_model(tmp_path: Path) -> None:
+    task = BY_NAME["focus"]
+    folder = tmp_path / "01-focus"
+    folder.mkdir()
+    info = dict(planner="go", model=compare.MODELS["go"], tasks=["focus"], repeat=1, live=True)
+    (tmp_path / "run.json").write_text(json.dumps(info))
+    (folder / "request.json").write_text(json.dumps(task.request("go", True)))
+    events, _ = evidence(task, ("one", "two", "two"))
+    (folder / "events.jsonl").write_text("\n".join(json.dumps(event) for event in events))
+    blue = Image.new("RGB", (96, 96), "#153e70")
+    red = Image.new("RGB", (96, 96), "#7c2846")
+    blue.save(folder / "00.png")
+    red.save(folder / "01.png")
+    red.save(folder / "02.png")
+    with patch.object(display, "read_text", return_value=""), patch.object(compare, "create_planner") as create:
+        assert compare.evaluate_run(tmp_path, replay=True)[0]["passed"]
+        blue.save(folder / "02.png")
+        assert not compare.evaluate_run(tmp_path, replay=True)[0]["passed"]
+        (folder / "01.png").unlink()
+        with pytest.raises(FileNotFoundError):
+            compare.evaluate_run(tmp_path, replay=True)
+        create.assert_not_called()
+
+
+def test_no_model_calls_by_default() -> None:
+    with patch.object(compare, "create_planner") as create, patch("sys.argv", ["compare", "--planner", "terra"]):
+        with pytest.raises(SystemExit) as exc:
+            compare.main()
+        assert exc.value.code == 2
+        create.assert_not_called()

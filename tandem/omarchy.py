@@ -4,6 +4,7 @@ import asyncio
 import configparser
 import json
 import re
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from time import perf_counter
@@ -19,10 +20,14 @@ from freefall.types import Frame
 from tandem import hyprland
 from tandem.intent import TARGETS, WEB_APPS
 
+Confirmation = Callable[[str], Awaitable[bool]]
 
-async def command_bytes(*args: str, stdin: bytes | None = None) -> bytes:
+
+async def command_bytes(*args: str, stdin: bytes | None = None, capture: bool = True) -> bytes:
     proc = await asyncio.create_subprocess_exec(
-        *args, stdin=asyncio.subprocess.PIPE if stdin is not None else None, stdout=asyncio.subprocess.PIPE
+        *args,
+        stdin=asyncio.subprocess.PIPE if stdin is not None else None,
+        stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL,
     )
     try:
         async with asyncio.timeout(10):
@@ -35,7 +40,7 @@ async def command_bytes(*args: str, stdin: bytes | None = None) -> bytes:
             await proc.communicate()
     if proc.returncode:
         raise RuntimeError(f"{args[0]} failed")
-    return output
+    return output or b""
 
 
 async def command(*args: str) -> str:
@@ -45,6 +50,11 @@ async def command(*args: str) -> str:
         if args[1] == "dispatch":
             return await hyprland.dispatch(" ".join(args[2:]))
     return (await command_bytes(*args)).decode().strip()
+
+
+async def launch_app(*args: str) -> None:
+    """Wait for the launcher to exit. The app can inherit stdout and keep a pipe open for hours."""
+    await command_bytes(*args, capture=False)
 
 
 @dataclass(frozen=True)
@@ -69,7 +79,7 @@ class Destination:
                 raise RuntimeError(f"Multiple {self.label} windows are open")
             if not matches:
                 if not stop.stopped:
-                    await command(*self.launcher)
+                    await launch_app(*self.launcher)
                 return
             address = matches[0]
         if address:
@@ -132,8 +142,9 @@ class NavigationSession(Session):
 class NavigationClient:
     """Send exactly one known destination through Freefall."""
 
-    def __init__(self, target: Destination, stop: KillSwitch, live: bool):
+    def __init__(self, target: Destination, stop: KillSwitch, live: bool, confirm: Confirmation = ask_user):
         self.target = target
+        self.confirm = confirm
         self.stop = stop
         self.line = f'open "{target.label}"'
         self.session = NavigationSession(Config(decider="local"), self)
@@ -145,7 +156,7 @@ class NavigationClient:
         message = json.loads(payload)
         data = message["data"]
         if message["type"] == "confirm.request":
-            self.session.resolve(data["confirm_id"], await ask_user(data["summary"]))
+            self.session.resolve(data["confirm_id"], await self.confirm(data["summary"]))
         if message["type"] == "computer.commands":
             (item,) = data["cmds"]
             if self.session.mode != "background" or self.stop.stopped or item["line"] != self.line:
@@ -173,13 +184,15 @@ class NavigationClient:
             raise RuntimeError(result.error)
 
 
-async def navigate(target: Destination, stop: KillSwitch, live: bool, step: dict[str, Any]) -> None:
+async def navigate(
+    target: Destination, stop: KillSwitch, live: bool, step: dict[str, Any], *, confirm: Confirmation = ask_user
+) -> None:
     """Require two consecutive observations of the requested foreground destination."""
     expected = target.address or target.window_class or target.label
     step.update(target=target.label, expected=expected, verified=False)
     if stop.stopped:
         raise RuntimeError("Stopped")
-    client = NavigationClient(target, stop, live)
+    client = NavigationClient(target, stop, live, confirm)
     if not live:
         await client.dispatch()
         return

@@ -12,7 +12,7 @@ from pathlib import Path
 KERNEL = platform.release()
 
 
-def check_host() -> None:
+def check_host(*, shell: bool = False) -> None:
     """Report missing Omarchy host requirements before starting QEMU."""
     if sys.prefix == sys.base_prefix:
         raise RuntimeError("Run with the project virtual environment's Python")
@@ -40,6 +40,15 @@ def check_host() -> None:
             )
         ),
     ]
+    if shell:
+        required.extend(Path("/usr/bin") / tool for tool in ("quickshell", "wtype", "gio", "omacalc", "tesseract"))
+        required.extend(
+            (
+                Path("/usr/share/omarchy/shell/shell.qml"),
+                Path("/usr/share/applications/omacalc.desktop"),
+                Path("/usr/share/tessdata/eng.traineddata"),
+            )
+        )
     missing = [str(path) for path in required if not path.is_file()]
     if missing:
         raise FileNotFoundError("Missing VM prerequisites: " + ", ".join(missing))
@@ -76,7 +85,7 @@ def build_initramfs(root: Path, archive: Path) -> None:
     (root / "lib64/ld-linux-x86-64.so.2").symlink_to("../lib/ld-linux-x86-64.so.2")
     # Preserve dependency order and load shared modules once.
     modules = {}
-    for driver in ("9p", "9pnet_virtio", "bochs", "virtio_input"):
+    for driver in ("9p", "9pnet_virtio", "bochs", "virtio_input", "virtio_console"):
         deps = subprocess.check_output(["modprobe", "--show-depends", driver], text=True)
         for line in deps.splitlines():
             if line.startswith("insmod "):
@@ -122,15 +131,19 @@ def guest_command(work: Path) -> list[str]:
         "console=ttyS0 quiet panic=1",
         "-serial",
         "stdio",
-        "-serial",
-        f"unix:{work}/events,server=on,wait=on",
+        "-chardev",
+        f"socket,id=events,path={work}/events,server=on,wait=on",
+        "-device",
+        "virtio-serial-pci",
+        "-device",
+        "virtserialport,chardev=events,name=tandem",
         "-qmp",
         f"unix:{work}/qmp,server=on,wait=off",
     ]
     project = Path(__file__).resolve().parents[3]
     for tag, path in {
         "usr": Path("/usr"),
-        "python": Path(sys.base_prefix),
+        "python": Path(sys.base_prefix).resolve(),
         "packages": Path(sysconfig.get_path("purelib")),
         "tandem": project / "tandem",
         "freefall": project / "src/freefall",
