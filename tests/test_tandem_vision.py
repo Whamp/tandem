@@ -9,19 +9,20 @@ from tandem import voice
 from tandem.desktop import GoPlanner
 from tandem.eval import vision
 from tandem.eval.vm.compare import create_planner
-from tandem.pi_planner import PiRpcPlanner
+from tandem.durable_planner import DurablePlanner
 
 
 def test_default_terra_uses_pi_in_voice_and_vm(monkeypatch, tmp_path):
     listen = AsyncMock()
     monkeypatch.setattr(voice, "listen_with_parakeet", listen)
     monkeypatch.setattr(voice.DecisionService, "start", AsyncMock())
-    monkeypatch.setattr(PiRpcPlanner, "warm", AsyncMock())
+    monkeypatch.setattr(DurablePlanner, "warm", AsyncMock())
     asyncio.run(voice.run_voice(Namespace(planner="terra", notify=False, live=False, wav=None)))
     assert listen.await_args is not None
     for planner in [listen.await_args.args[0].loop_planner, create_planner("terra", str(tmp_path))]:
-        assert isinstance(planner, PiRpcPlanner)
-        assert planner.model == "openai/gpt-6.1-terra"
+        assert isinstance(planner, DurablePlanner)
+        assert planner.model == "gpt-6.1-terra"
+        assert planner.provider == "openai"
         assert planner.thinking == "low"
 
 
@@ -55,3 +56,12 @@ def test_all_replay_steps_have_the_expected_pixel_space():
         frame = vision.screenshot(task, i)
         with Image.open(BytesIO(frame.jpeg)) as image:
             assert image.size == (frame.width, frame.height) == (1024, 640)
+
+
+def test_cost_counts_cache_once_and_leaves_subscription_unpriced():
+    from tandem.eval.vision_cost import estimate
+
+    usage = dict(input_tokens=2_000_000, cached_tokens=1_000_000, output_tokens=1_000_000, reasoning_tokens=500_000)
+    assert estimate("go", usage) == 0.753
+    assert estimate("pi", usage) is None
+    assert estimate("go", {}) is None

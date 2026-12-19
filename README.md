@@ -98,7 +98,8 @@ typing. Wait for **Listening**. Say each line after the last result.
 Look for **391**, then **621**. After 30 seconds of inactivity, start the
 next planner request with “Tandem” or “Hey Tandem” again. Local app and workspace
 commands still work without a wake phrase. Omit `--live` for a preview.
-The default Terra transport is Pi RPC. If you prefer it, sign in with
+For the default Terra transport, Pi Durable, install Node 24 or newer and run
+`npm ci --prefix tandem/durable`. Sign in with
 `pi auth login openai` and omit `--terra-transport codex`. Go and Fireworks
 require Agent Vault. Use `--planner fireworks` or `--planner go --go-fast
 --vision` to try those providers in a dry run. See [voice mode](tandem/VOICE.md)

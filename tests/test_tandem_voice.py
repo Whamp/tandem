@@ -220,11 +220,17 @@ def test_fireworks_voice_uses_low_effort_without_live_input(monkeypatch, legacy)
         assert not session.live
         assert session.service.prefix == []
         assert session.planner == voice.FIREWORKS
-        provider = session.legacy_provider if legacy else session.loop_planner.provider
-        assert isinstance(provider, voice.FireworksPlanner)
-        assert provider.reasoning_effort == "low"
+        if legacy:
+            assert isinstance(session.legacy_provider, voice.FireworksPlanner)
+            assert session.legacy_provider.reasoning_effort == "low"
+        else:
+            assert isinstance(session.loop_planner, voice.DurablePlanner)
+            assert session.loop_planner.provider == "fireworks"
+            assert session.loop_planner.thinking == "low"
+            assert not session.loop_planner.supports_images
 
     monkeypatch.setattr(voice.DecisionService, "start", AsyncMock())
+    monkeypatch.setattr(voice.DurablePlanner, "warm", AsyncMock())
     monkeypatch.setattr(voice, "listen_with_parakeet", check_session)
     args = Namespace(planner="fireworks", legacy_loop=legacy, live=False, notify=False, wav=None)
     asyncio.run(voice.run_voice(args))

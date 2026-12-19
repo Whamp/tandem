@@ -1,0 +1,33 @@
+"""Pi Durable worker with a bounded visual context for the continuous loop."""
+
+import shutil
+from pathlib import Path
+from tandem.pi_planner import PiRpcPlanner
+from freefall.providers.base import ProviderError
+
+WORKER = Path(__file__).with_name("durable") / "worker.mjs"
+
+
+class DurablePlanner(PiRpcPlanner):
+    def __init__(self, provider, model, *, cwd, image_history=1, thinking="low"):
+        if image_history < 0:
+            raise ValueError("Image history must be nonnegative")
+        if provider not in ("go", "fireworks", "openai"):
+            raise ValueError("Unsupported provider")
+        if provider != "openai" and thinking not in ("low", "medium", "high", "max"):
+            raise ValueError("DeepSeek requires low reasoning or higher")
+        super().__init__(model=model, thinking=thinking, cwd=cwd)
+        self.provider = provider
+        self.name = f"pi-durable:{provider}/{model}"
+        self.image_history = image_history
+        self.supports_images = image_history > 0
+
+    async def warm(self):
+        if not shutil.which("node") or not (WORKER.parent / "node_modules/@earendil-works/pi-durable").is_dir():
+            raise ProviderError("Install Node and run npm ci --prefix tandem/durable")
+
+    def _argv(self, system_prompt):
+        return ["node", str(WORKER), self.provider, self.model, self.thinking, str(self.image_history), system_prompt]
+
+    async def interrupt(self):
+        await self.close()

@@ -23,7 +23,8 @@ from freefall.safety.killswitch import KillSwitch
 from tandem.calibrate import build_frontend, load_audio_profile
 from tandem.continuous import ContinuousLoop
 from tandem.decisions import DecisionService
-from tandem.desktop import GoPlanner, assist
+from tandem.desktop import assist
+from tandem.durable_planner import DurablePlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
@@ -32,7 +33,7 @@ from tandem.fireworks import FIREWORKS, FireworksPlanner
 from tandem.pi_planner import DEFAULT_PI_MODEL, DEFAULT_PI_THINKING, PiRpcPlanner
 from tandem.screen import preload_controls
 from tandem.speech import BatchTranscriberAdapter, StreamingTranscriber, speech_events
-from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner
+from tandem.stream_planner import LoopPlanner, PersistentTerraSession
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
@@ -478,9 +479,14 @@ async def run_voice(args: argparse.Namespace) -> None:
         loop_planner: LoopPlanner | None = None
         use_continuous = args.planner != "local" and not getattr(args, "legacy_loop", False)
         go_model = DEEPSEEK + "-fast" if getattr(args, "go_fast", False) else DEEPSEEK
+        history = getattr(args, "image_history", None)
+        if history is None:
+            history = int(args.planner == "terra" or getattr(args, "vision", False))
         if args.planner == "terra":
             if use_continuous and getattr(args, "terra_transport", "pi") == "pi":
-                loop_planner = PiRpcPlanner(model=f"openai/{TERRA}", thinking=getattr(args, "effort", "low"), cwd=work)
+                loop_planner = DurablePlanner(
+                    "openai", TERRA, thinking=getattr(args, "effort", "low"), cwd=work, image_history=history
+                )
             elif use_continuous:
                 tier = (
                     None
@@ -499,9 +505,11 @@ async def run_voice(args: argparse.Namespace) -> None:
                     TERRA, effort=getattr(args, "effort", "low"), codex_bin=chatgpt.find_codex(), workdir=work
                 )
         elif args.planner == "go" and use_continuous:
-            loop_planner = StatelessStreamPlanner(GoPlanner(model=go_model, vision=getattr(args, "vision", False)))
+            loop_planner = DurablePlanner("go", go_model, cwd=work, image_history=history)
         elif args.planner == "fireworks" and use_continuous:
-            loop_planner = StatelessStreamPlanner(FireworksPlanner(vision=getattr(args, "vision", False)))
+            loop_planner = DurablePlanner(
+                "fireworks", f"accounts/fireworks/routers/{FIREWORKS}", cwd=work, image_history=history
+            )
         elif args.planner == "pi":
             loop_planner = PiRpcPlanner(
                 model=getattr(args, "pi_model", DEFAULT_PI_MODEL),
@@ -664,7 +672,22 @@ def main() -> None:
     parser.add_argument(
         "--vision", action="store_true", help="Send focused-window screenshots to the selected DeepSeek provider"
     )
+    parser.add_argument(
+        "--image-history",
+        type=int,
+        help="Maximum screenshots per Pi Durable request including the latest (0 disables planner images)",
+    )
     args = parser.parse_args()
+    if args.image_history is not None:
+        if (
+            args.image_history < 0
+            or args.legacy_loop
+            or args.planner not in ("terra", "go", "fireworks")
+            or (args.planner == "terra" and args.terra_transport != "pi")
+        ):
+            parser.error("--image-history requires a nonnegative count and a Pi Durable planner")
+        if args.vision and args.image_history == 0:
+            parser.error("--vision conflicts with --image-history 0")
     if args.go_fast and (args.planner != "go" or args.legacy_loop):
         parser.error("--go-fast requires the continuous Go planner")
     if args.vision and (args.planner not in ("fireworks", "go") or args.legacy_loop):

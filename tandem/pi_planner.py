@@ -143,6 +143,7 @@ class PiRpcPlanner:
     """Persistent `pi --mode rpc` planner implementing Tandem's LoopPlanner seam."""
 
     supports_images = True
+    image_history: int | None = None
 
     def __init__(
         self,
@@ -272,6 +273,15 @@ class PiRpcPlanner:
         transport, rotated = await self._ensure_transport(system_prompt)
         images: list[dict[str, str]] = []
         sent_image = False
+        if not self.supports_images:
+            frame, extra_frames = None, ()
+        if self.image_history is not None:
+            # Durable receives the current image even when unchanged and bounds the provider payload.
+            self._last_image_jpeg = None
+            if not frame or not frame.jpeg or frame.meta.get("password") or self.image_history <= 1:
+                extra_frames = ()
+            else:
+                extra_frames = extra_frames[-(self.image_history - 1) :]
         if self._turns == 0 and extra_frames:
             for prev in extra_frames:
                 if prev.jpeg and not prev.meta.get("password"):
@@ -347,7 +357,8 @@ class PiRpcPlanner:
                             inp + cache_read + int(usage.get("cacheWrite") or 0) if "input" in usage else None
                         )
                         metrics.output_tokens = usage.get("output")
-                        metrics.reasoning_tokens = usage.get("reasoningTokens")
+                        metrics.reasoning_tokens = usage.get("reasoningTokens", usage.get("reasoning"))
+                        metrics.images = msg.get("images", metrics.images)
                     if msg.get("stopReason") == "error":
                         err = str(msg.get("errorMessage") or "unknown provider error")
                         await self.close()

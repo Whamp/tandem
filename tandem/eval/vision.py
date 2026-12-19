@@ -7,13 +7,10 @@ import tempfile
 from pathlib import Path
 from time import perf_counter
 
-from freefall.providers._http import aclose_all
 from freefall.types import Frame
-from tandem.desktop import GoPlanner
+from tandem.durable_planner import DurablePlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
-from tandem.fireworks import FIREWORKS, FireworksPlanner
-from tandem.pi_planner import PiRpcPlanner
-from tandem.stream_planner import StatelessStreamPlanner
+from tandem.fireworks import FIREWORKS
 from tandem.usage import token_counts
 
 BASE = FIREWORKS.removesuffix("-ultrafast")
@@ -91,15 +88,12 @@ def screenshot(task: str, index: int) -> Frame:
     return Frame(path.read_bytes(), 1024, 640, index)
 
 
-async def collect(route: str, output: Path, repeat: int):
+async def collect(route: str, output: Path, repeat: int, image_history: int = 1):
     model = ROUTES[route]
     with tempfile.TemporaryDirectory() as work, output.open("x") as log:
-        if route == "pi":
-            planner = PiRpcPlanner(model=model, thinking="low", cwd=work)
-        elif route.startswith("go"):
-            planner = StatelessStreamPlanner(GoPlanner(model=model, vision=True))
-        else:
-            planner = StatelessStreamPlanner(FireworksPlanner(model=model, vision=True))
+        provider = "openai" if route == "pi" else "go" if route.startswith("go") else "fireworks"
+        planner = DurablePlanner(provider, model.removeprefix("openai/"), cwd=work, image_history=image_history)
+        await planner.warm()
         try:
             for trial in range(repeat):
                 for task, steps in cases():
@@ -113,6 +107,8 @@ async def collect(route: str, output: Path, repeat: int):
                         metrics = planner.last_metrics
                         row = dict(
                             route=route,
+                            transport="pi-durable",
+                            image_history=image_history,
                             model=model,
                             trial=trial,
                             task=task,
@@ -127,9 +123,7 @@ async def collect(route: str, output: Path, repeat: int):
                         )
                         print(json.dumps(row), file=log, flush=True)
         finally:
-            if isinstance(planner, PiRpcPlanner):
-                await planner.close()
-            await aclose_all()
+            await planner.close()
 
 
 if __name__ == "__main__":
@@ -137,5 +131,6 @@ if __name__ == "__main__":
     parser.add_argument("route", choices=ROUTES)
     parser.add_argument("output", type=Path)
     parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--image-history", type=int, default=1)
     args = parser.parse_args()
-    asyncio.run(collect(args.route, args.output, args.repeat))
+    asyncio.run(collect(args.route, args.output, args.repeat, args.image_history))

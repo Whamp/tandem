@@ -9,8 +9,10 @@ from statistics import median
 from time import perf_counter
 from typing import Any
 
-from tandem.pi_planner import PiRpcPlanner
-from tandem.eval.planner import DEEPSEEK, EFFORTS, TERRA, plan
+from tandem.durable_planner import DurablePlanner
+from tandem.fireworks import FIREWORKS
+from tandem.usage import token_counts
+from tandem.eval.planner import DEEPSEEK, EFFORTS, TERRA
 
 DATA = Path(__file__).with_name("replays")
 
@@ -55,20 +57,23 @@ def score(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
 async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, str] | None = None) -> None:
     """Make one subscription call per task. Never execute the returned actions."""
     with tempfile.TemporaryDirectory() as workdir, output.open("x") as log:
-        terra = None
+        provider = "openai" if model == TERRA else "go" if model == DEEPSEEK else "fireworks"
+        model_id = f"accounts/fireworks/routers/{model}" if model == FIREWORKS else model
+        planner = DurablePlanner(provider, model_id, cwd=workdir, image_history=0, thinking=effort)
         try:
-            if model == TERRA:
-                terra = PiRpcPlanner(model=f"openai/{TERRA}", thinking=effort, cwd=workdir)
-                await terra.warm()
+            await planner.warm()
             if prompts is None:
                 prompts = {name: p for name, (p, _) in cases().items()}
             for task, prompt in prompts.items():
                 start = perf_counter()
-                usage = {}
-                answer = await plan(prompt, model=model, effort=effort, terra=terra, usage=usage)
+                planner.reset()
+                lines = planner.stream_turn(prompt, system_prompt="Return only the requested JSON.")
+                answer = "\n".join([line async for line in lines])
+                usage = token_counts(planner.last_metrics)
                 row = dict(
                     task=task,
                     model=model,
+                    transport="pi-durable",
                     effort=effort,
                     answer=answer,
                     usage=usage,
@@ -76,8 +81,7 @@ async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, s
                 )
                 print(json.dumps(row), file=log, flush=True)
         finally:
-            if terra:
-                await terra.close()
+            await planner.close()
 
 
 if __name__ == "__main__":

@@ -155,7 +155,7 @@ agent-vault-run .venv/bin/python -m tandem.eval.desktop --effort low --collect /
 The original Terra desktop eval used Codex app-server. Its reported input included
 session context beyond the task prompt. New desktop, VM and continuous voice runs default to Pi. Use `--terra-transport codex` in continuous voice mode to select the earlier transport. To measure the same desktop cases
 through Pi with the OpenAI subscription, sign in to Pi and run the following
-outside the API proxy. This starts a fresh Pi RPC session per case, with
+outside the API proxy. This starts a fresh Pi Durable session per case, with
 low thinking and no tools or project context files.
 
 ```sh
@@ -163,7 +163,7 @@ low thinking and no tools or project context files.
 ```
 
 For visual control, use `scripts/tandem on --planner fireworks --vision`.
-This sends screenshots to Fireworks. The text history omits old image bytes,
+This sends screenshots to Fireworks. By default the planner omits old images,
 so each turn needs its own view. Password-marked frames are withheld.
 The original Fireworks command remains text-only.
 
@@ -181,7 +181,7 @@ the provider did not report a count. A trailing plus marks a partial sum.
 Cached input is part of input and reasoning is part of output. Do not add
 these subsets again. Interrupted requests can lack final usage.
 
-## Omarchy vision replay
+## Omarchy vision replay before Pi Durable
 
 Each route got the same 15 screenshots from an isolated VM, twice.
 Each pass asks for 15 visual readings and seven click coordinates.
@@ -190,7 +190,7 @@ falls inside the requested control. Each sequence starts a new session.
 The next frame is fixed even on a miss. No clicks are executed. This tests
 perception and targeting, not end-to-end task completion.
 
-Run Pi outside the proxy. The other routes use Agent Vault. All request low reasoning.
+Run Terra outside the proxy. The other routes use Agent Vault. All request low reasoning.
 
 ```sh
 .venv/bin/python -m tandem.eval.vision pi pi.jsonl --repeat 2
@@ -224,3 +224,43 @@ and retained only text history. Pi did not report a reasoning breakdown.
 [Completed runs](eval/replays/vision/results.jsonl) include a full Flex retry.
 The [first Flex attempt](eval/replays/vision/flex-partial.jsonl) missed the
 Screensaver row and timed out on request 18 after 16 correct responses.
+
+
+## Pi Durable vision replay
+
+Install with `npm ci --prefix tandem/durable` on Node 24 or newer.
+The continuous Terra, Go and Fireworks planners, desktop collector, VM
+comparison and vision replay use Pi Durable with in-memory storage.
+The generic `--planner pi` still selects Pi CLI RPC. The explicit Codex
+transport and legacy loop keep their own context rules.
+
+`--image-history N` caps the number of images in the outgoing request,
+including the latest. It preserves earlier text. Zero disables planner images.
+Terra defaults to one. Go and Fireworks default to zero unless you opt in
+with `--vision` (one) or a positive image count. Missing and password-marked
+current frames suppress every image on that turn. In-memory history lasts
+until the session is discarded. The count does not control separate Jev calls.
+
+The [December 19 run](eval/replays/vision/durable.jsonl) used one image per
+turn and low reasoning. The worker counted images after provider conversion.
+All 125 completed requests contained exactly one image. The six routes ran
+concurrently. Times include worker startup at each sequence boundary.
+Flex timed out after 45 seconds at the first click target and again on retry.
+Its rows cover only the reading tasks. No cost is assigned to failed calls.
+
+| Route | Correct | Median ms | Base USD for completed requests |
+|---|---:|---:|---:|
+| Go Fast | 22/22 | 626.5 | 0.00796 |
+| Fireworks Ultra-fast | 21/22 | 698 | 0.01198 |
+| Fireworks Standard | 22/22 | 1123 | 0.00434 |
+| Terra | 22/22 | 1445.5 | Subscription |
+| Go | 21/22 | 2112.5 | 0.00376 |
+| Fireworks Flex | 15/15 read only | 1718 | 0.00160 |
+
+Recalculate with `python -m tandem.eval.vision_cost tandem/eval/replays/vision/durable.jsonl`.
+The [rate snapshot](eval/vision_cost.py) uses [Fireworks pricing](https://fireworks.ai/pricing)
+and the [Go catalog](https://opencode.ai/inference/go/openai/v1/models).
+These are metered equivalents before subscription allowances, time multipliers
+and discounts. Cached tokens replace regular input in the calculation.
+Reasoning already counts toward output. No OpenAI subscription dollar
+conversion is assumed.

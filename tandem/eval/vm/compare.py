@@ -16,7 +16,7 @@ from PIL import Image
 
 from tandem.pi_planner import PiRpcPlanner
 from freefall.providers.base import ProviderError
-from tandem.desktop import GoPlanner
+from tandem.durable_planner import DurablePlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.vm.boot import check_host
 from tandem.eval.vm.display import Display, highlighted_menu_row, observe_display
@@ -24,7 +24,7 @@ from tandem.eval.vm.host import guest_session, read_display, record_environment,
 from tandem.eval.vm.protocol import read_message, send_message
 from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, screen_route
 from tandem.usage import totals
-from tandem.stream_planner import LoopPlanner, StatelessStreamPlanner, TurnMetrics
+from tandem.stream_planner import LoopPlanner, TurnMetrics
 
 MODELS = {"scripted": "scripted", "go": DEEPSEEK, "terra": TERRA}
 DESKTOP = """
@@ -37,9 +37,9 @@ Calculator is installed. Verify the result before saying done.
 def create_planner(name: str, workdir: str) -> LoopPlanner | None:
     """Keep credentials, provider transport and fresh conversation state on the host."""
     if name == "terra":
-        return PiRpcPlanner(model=f"openai/{TERRA}", thinking="low", cwd=workdir)
+        return DurablePlanner("openai", TERRA, cwd=workdir, image_history=0)
     if name == "go":
-        return StatelessStreamPlanner(GoPlanner())
+        return DurablePlanner("go", DEEPSEEK, cwd=workdir, image_history=0)
     return None
 
 

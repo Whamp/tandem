@@ -64,8 +64,13 @@ previous request and current request. DeepSeek gets text by default. That
 can include text read locally from the focused window when accessible
 controls are missing. With `--vision`, the selected DeepSeek provider
 also receives the current eligible screenshot on every planning turn,
-even if unchanged. A fresh session can include up to three earlier
-screenshots. Planners can receive visible Omarchy menu labels. The legacy loop can
+even if unchanged. Pi Durable defaults to one image for Terra and zero for
+DeepSeek unless vision is enabled. Set `--image-history N` to send up to N
+images including the current one. A positive value enables planner vision.
+Zero disables planner images. A missing or password-marked frame suppresses
+all planner images for that turn. The limit applies to the outgoing request.
+The in-memory conversation can still contain older frames until it resets.
+This option does not control separate Jev calls. Planners can receive visible Omarchy menu labels. The legacy loop can
 send focused window images and control labels to Jev. Screenshots
 can contain private information. They capture the visible desktop rectangle,
 including overlapping windows. Neither app isolation nor speaker identification

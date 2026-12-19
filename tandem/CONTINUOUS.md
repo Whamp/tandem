@@ -21,11 +21,11 @@ fragmented turn-based router and per-request cold planner sessions.
    can then execute commands while the rest of its reply is streaming.
 
 3. **Persistent, prompt-cached line-streaming planner ([stream_planner.py](stream_planner.py)):**
-   Terra runs through Pi RPC at low thinking by default. The process keeps
-   conversation history and skips unchanged screenshots. Use
+   Terra, Go and Fireworks use Pi Durable by default. Install dependencies
+   with `npm ci --prefix tandem/durable`. Use
    `--terra-transport codex` for the earlier Codex app-server session.
    DeepSeek accepts screenshots with `--vision`. It receives the current
-   eligible frame every turn because its replayed history contains only text.
+   eligible frame every turn. `--image-history N` caps images including the current frame.
    All routes stream commands through the same execution loop.
 
 4. **Unified execution loop ([continuous.py](continuous.py)):**
