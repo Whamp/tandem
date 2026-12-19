@@ -289,13 +289,54 @@ def test_providers_load_local_config_and_stay_unavailable_when_unconfigured(
         )
     )
 
+    # Explicit home wins over TANDEM_PROVIDERS_CONFIG, and bare command names resolve via PATH.
+    other_cfg = tmp_path / "other-providers.json"
+    other_cfg.write_text(json.dumps({"done": {"url": "http://127.0.0.1:9999"}}))
+    monkeypatch.setenv("TANDEM_PROVIDERS_CONFIG", str(other_cfg))
+    assert native_apps.load_provider_config(home=cfg_home)["done"]["url"] == "http://127.0.0.1:4999"
+
+    path_bin = tmp_path / "path-bin"
+    path_bin.mkdir()
+    gog_on_path = path_bin / "gog"
+    gog_on_path.write_text("#!/bin/sh\n")
+    gog_on_path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(path_bin))
+    (cfg_dir / "providers.json").write_text(
+        json.dumps(
+            {
+                "done": {"url": "http://127.0.0.1:4999", "token_path": "~/custom/done-token"},
+                "calendar": {
+                    "gog_bin": "gog",
+                    "account": "user@example.com",
+                    "default_calendar": "team",
+                    "calendars": {"team": "team@example.com"},
+                },
+            }
+        )
+    )
     done_cfg = native_apps.DoneProvider(home=cfg_home)
     cal_cfg = native_apps.CalendarProvider(home=cfg_home)
     assert done_cfg.available() is True
     assert done_cfg.base_url == "http://127.0.0.1:4999"
     assert done_cfg.token_path == tok
     assert cal_cfg.available() is True
-    assert cal_cfg.gog_bin == gog
+    assert cal_cfg.gog_bin == gog_on_path
     assert cal_cfg.account == "user@example.com"
     assert cal_cfg.default_calendar == "team"
     assert cal_cfg.calendars == {"team": "team@example.com"}
+
+    # Restoring the non-bare path assertions directly keeps both cases covered.
+    (cfg_dir / "providers.json").write_text(
+        json.dumps(
+            {
+                "done": {"url": "http://127.0.0.1:4999", "token_path": "~/custom/done-token"},
+                "calendar": {
+                    "gog_bin": "~/bin/gog-custom",
+                    "account": "user@example.com",
+                    "default_calendar": "team",
+                    "calendars": {"team": "team@example.com"},
+                },
+            }
+        )
+    )
+    assert native_apps.CalendarProvider(home=cfg_home).gog_bin == gog

@@ -18,7 +18,8 @@ from tandem.gestures import cursor, observe_gestures
 from tandem.screen import accessible, active_window, screenshot
 from tandem.voice_status import voice_status
 
-ADDRESS = f"\0tandem-teach-{os.getuid()}"
+_UID = os.getuid() if hasattr(os, "getuid") else os.getpid()
+ADDRESS = f"\0tandem-teach-{_UID}"
 LEARNING = "Learning from you · Super + Alt + X to finish…"
 
 

@@ -14,9 +14,10 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def isolate_tandem_traces(monkeypatch):
-    """Tests must never contribute examples to a real trace bucket."""
+def isolate_tandem_traces(monkeypatch, tmp_path_factory):
+    """Tests must never contribute examples to a real trace bucket or read host provider config."""
     monkeypatch.setenv("TANDEM_TRACE_BUCKET", "")
+    monkeypatch.setenv("TANDEM_PROVIDERS_CONFIG", str(tmp_path_factory.getbasetemp() / "no-providers.json"))
 
 
 ISSUE = "issue #63"
@@ -69,7 +70,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     if sys.platform != "win32":
         return
     for item in items:
-        reason = WINDOWS_KNOWN_FAILURES.get(item.nodeid.split("[", 1)[0].replace("\\", "/"))
+        node = item.nodeid.split("[", 1)[0].replace("\\", "/")
+        if node.startswith("tests/test_tandem_"):
+            item.add_marker(pytest.mark.skip(reason="Windows: Tandem targets Linux/Wayland"))
+            continue
+        reason = WINDOWS_KNOWN_FAILURES.get(node)
         if reason:
             item.add_marker(pytest.mark.skip(reason=f"Windows: {reason} ({ISSUE})"))
 

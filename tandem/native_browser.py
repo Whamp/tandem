@@ -8,7 +8,6 @@ are never touched, and keep raw MCP tool schemas out of the planner prompt.
 from __future__ import annotations
 
 import asyncio
-import fcntl
 import json
 import os
 import re
@@ -18,6 +17,11 @@ import sys
 import urllib.parse
 from pathlib import Path
 from typing import Any
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 from tandem.mcp_client import PersistentMcpClient
 from tandem.native_apps import _expand_path, load_provider_config
@@ -511,11 +515,13 @@ class MessagesProvider:
             lock_path = self.state_dir / "web-messages.lock"
             lock_fh = await asyncio.to_thread(open, lock_path, "w", encoding="utf-8")
             try:
-                await asyncio.to_thread(fcntl.flock, lock_fh.fileno(), fcntl.LOCK_EX)
+                if fcntl is not None:
+                    await asyncio.to_thread(fcntl.flock, lock_fh.fileno(), fcntl.LOCK_EX)
                 raw = await self.bridge.execute(code, timeout_ms=45_000)
             finally:
                 try:
-                    await asyncio.to_thread(fcntl.flock, lock_fh.fileno(), fcntl.LOCK_UN)
+                    if fcntl is not None:
+                        await asyncio.to_thread(fcntl.flock, lock_fh.fileno(), fcntl.LOCK_UN)
                 finally:
                     lock_fh.close()
         self._spawn_return_app()

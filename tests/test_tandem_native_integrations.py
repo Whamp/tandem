@@ -457,10 +457,17 @@ def test_onboard_scan_respects_providers_json_overrides(tmp_path: Path, monkeypa
     done_tok = home / "secrets/done-token"
     done_tok.parent.mkdir(parents=True)
     done_tok.write_text("tok")
+    path_bin = tmp_path / "path-bin"
+    path_bin.mkdir()
+    gog_on_path = path_bin / "gog"
+    gog_on_path.write_text("#!/bin/sh\n")
+    gog_on_path.chmod(0o755)
+    monkeypatch.setenv("PATH", str(path_bin))
     (cfg_dir / "providers.json").write_text(
         json.dumps(
             {
                 "done": {"token_path": "~/secrets/done-token", "webapp_host": "tasks.example.com"},
+                "calendar": {"gog_bin": "gog"},
                 "messages": {"flows_dir": "~/custom-flows"},
             }
         )
@@ -477,6 +484,7 @@ def test_onboard_scan_respects_providers_json_overrides(tmp_path: Path, monkeypa
     async def run() -> None:
         report = await onboard.run_scan(home=home, hub=hub, app_dirs=[apps_dir], busctl_bin="")
         assert report.local_tools["done-token"] == str(done_tok)
+        assert report.local_tools["gog-workspace"] == str(gog_on_path)
         assert "whatsapp" in report.saved_web_flows
         tasks_app = next(a for a in report.desktop_apps if a.name == "Tasks")
         assert tasks_app.covered_by == "done"

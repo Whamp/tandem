@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tandem.native_apps import _expand_path, load_provider_config
+from tandem.native_apps import _expand_path, _resolve_executable, load_provider_config
 from tandem.native_hub import NativeHub
 from tandem.native_signal import discover_signal_accounts, discover_signal_socket
 
@@ -398,7 +398,7 @@ def scan_local_tools(home: Path | None = None) -> tuple[dict[str, str | None], l
     done_cfg = cfg.get("done") if isinstance(cfg.get("done"), dict) else {}
     msg_cfg = cfg.get("messages") if isinstance(cfg.get("messages"), dict) else {}
 
-    gog_candidate = _expand_path(cal_cfg["gog_bin"], home=root) if cal_cfg.get("gog_bin") else None
+    gog_candidate = _resolve_executable(cal_cfg["gog_bin"], home=root) if cal_cfg.get("gog_bin") else None
     gog_path = str(gog_candidate) if (gog_candidate and gog_candidate.is_file()) else shutil.which("gog")
 
     done_token_candidate = (

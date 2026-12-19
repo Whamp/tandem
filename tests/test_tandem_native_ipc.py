@@ -8,6 +8,8 @@ import json
 import os
 import stat
 import sys
+import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -25,13 +27,16 @@ def _make_jpeg_bytes(color: str = "navy", size: tuple[int, int] = (64, 48)) -> b
 
 
 @pytest.fixture
-def fake_hypr_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    sig = "test-sig-123"
-    sock_dir = tmp_path / "hypr" / sig
-    sock_dir.mkdir(parents=True)
-    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
-    monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", sig)
-    return sock_dir
+def fake_hypr_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    # Keep AF_UNIX socket paths short (< 104 bytes on macOS, < 108 bytes on Linux).
+    with tempfile.TemporaryDirectory(prefix="tnd-h-") as td:
+        root = Path(td)
+        sig = "test-sig-123"
+        sock_dir = root / "hypr" / sig
+        sock_dir.mkdir(parents=True)
+        monkeypatch.setenv("XDG_RUNTIME_DIR", str(root))
+        monkeypatch.setenv("HYPRLAND_INSTANCE_SIGNATURE", sig)
+        yield sock_dir
 
 
 def test_hyprland_socket_query_and_dispatch(fake_hypr_env: Path) -> None:

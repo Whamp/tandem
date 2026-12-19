@@ -24,8 +24,11 @@ from tandem.omarchy import command
 
 def load_provider_config(home: Path | None = None) -> dict[str, Any]:
     """Load optional machine-local provider settings from `~/.config/tandem/providers.json`."""
-    root = home or Path.home()
-    path = Path(os.environ.get("TANDEM_PROVIDERS_CONFIG") or (root / ".config/tandem/providers.json"))
+    if home is not None:
+        path = home / ".config/tandem/providers.json"
+    else:
+        env_path = os.environ.get("TANDEM_PROVIDERS_CONFIG", "").strip()
+        path = Path(env_path).expanduser() if env_path else (Path.home() / ".config/tandem/providers.json")
     if not path.is_file():
         return {}
     try:
@@ -42,6 +45,16 @@ def _expand_path(value: str | Path, home: Path | None = None) -> Path:
     if home is not None and text.startswith("~/"):
         return home / text[2:]
     return Path(text).expanduser()
+
+
+def _resolve_executable(value: str | Path, home: Path | None = None) -> Path | None:
+    text = str(value).strip()
+    if not text:
+        return None
+    if "/" not in text and "\\" not in text and not text.startswith("~"):
+        found = shutil.which(text)
+        return Path(found) if found else None
+    return _expand_path(text, home=home)
 
 
 # ---------------------------------------------------------------------------
@@ -283,9 +296,9 @@ class CalendarProvider:
         if gog_bin is not None:
             self.gog_bin: Path | None = gog_bin
         elif os.environ.get("TANDEM_GOG_BIN"):
-            self.gog_bin = _expand_path(os.environ["TANDEM_GOG_BIN"], home=home)
+            self.gog_bin = _resolve_executable(os.environ["TANDEM_GOG_BIN"], home=home)
         elif cal_cfg.get("gog_bin"):
-            self.gog_bin = _expand_path(cal_cfg["gog_bin"], home=home)
+            self.gog_bin = _resolve_executable(cal_cfg["gog_bin"], home=home)
         else:
             found_gog = shutil.which("gog")
             self.gog_bin = Path(found_gog) if found_gog else None

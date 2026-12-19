@@ -217,6 +217,8 @@ def test_drive_open_reports_observed_class_to_freefall():
 
 
 def test_held_keys_and_drag_use_the_guarded_drive_path():
+    pytest.importorskip("evdev")
+
     async def run():
         client = await client_with([], drive=True)
         assert client.view

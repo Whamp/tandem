@@ -105,7 +105,7 @@ class ExecutorProvider:
 
     name = "executor"
     aliases: tuple[str, ...] = ("exec",)
-    summary = "Executor MCP hub (Unraid, Exa, UniFi, Z.ai, and other connected services)"
+    summary = "Executor MCP hub (connected local and cloud services)"
     help_text = EXECUTOR_HELP
 
     def __init__(
