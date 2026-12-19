@@ -90,7 +90,7 @@ def record_environment(output: Path, live: bool, *, planner: str | None = None, 
     """Identify the software and settings that supplied the guest."""
     packages = ["omarchy-settings", "hyprland", "qemu-system-x86", "foot"]
     if planner:
-        packages.extend(("quickshell", "wtype", "omacalc", "tesseract", "tesseract-data-eng"))
+        packages.extend(("quickshell", "wtype", "ydotool", "omacalc", "tesseract", "tesseract-data-eng"))
         settings["planner"] = planner
     if settings.get("conversations"):
         packages.extend(("omawrite", "folio", "zenity"))

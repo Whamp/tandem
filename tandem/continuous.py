@@ -137,8 +137,10 @@ def build_system_prompt(
             "Right opens a submenu or runs the highlighted action. Check the selection first. "
             "Escape dismisses the whole menu unless a filter is active, in which case it clears the filter. "
             "Press Escape once, then check the new screen before sending more input. "
-            "In Omarchy Calculator, type an expression with * for multiplication and = to evaluate. "
-            "Escape clears Calculator. Write opens with an empty, focused document. "
+            'Use open "Calculator", open "Write" or open "Files" to launch these apps directly. '
+            "In Calculator, type an expression with * for multiplication. End with = to evaluate. "
+            "Do not append a newline or press Return. Escape clears Calculator. "
+            "Write opens with an empty, focused document. "
             "Files uses Ctrl+L to select the location for editing and Escape to cancel. "
             "Use Escape to dismiss a dialog without accepting it."
         )
@@ -262,6 +264,7 @@ class ContinuousLoop:
         self._external_notes: list[str] = []
         self._last_interaction_at: float = -1e9
         self._last_user_request: str = ""
+        self._origin_address: str = ""
         self._interrupted = False
         self._last_windows_json: str = ""
         self._last_elements_key: tuple[str, int, int] | None = None
@@ -447,6 +450,8 @@ class ContinuousLoop:
                     lines.append(observation)
             windows = self.watcher.windows()
             if windows:
+                if tick == 1 and self._origin_address and any(w["address"] == self._origin_address for w in windows):
+                    lines.append(f"Original window at the start of this conversation: Window {self._origin_address}")
                 summary = json.dumps(
                     {w["address"]: [w["class"], w["title"]] for w in windows},
                     ensure_ascii=False,
@@ -661,6 +666,8 @@ class ContinuousLoop:
                     return
 
                 view = self.watcher.latest() or view
+                if tick == 1 and (not was_warm or not self._origin_address):
+                    self._origin_address = str(view.window.get("address", "")) if view else ""
                 fresh_thread = not self.planner.has_thread
                 earlier_frames: tuple[Frame, ...] = ()
                 if view is not None:
@@ -811,7 +818,13 @@ class ContinuousLoop:
                     # only the first few characters, even after the command has returned.
                     if any(r.mutated and r.line.startswith("type ") for r in receipts):
                         with suppress(RuntimeError, OSError, ValueError):
-                            view = await self.watcher.refresh_now()
+                            for _ in range(3):
+                                await asyncio.sleep(0.05)
+                                sample = await self.watcher.refresh_now()
+                                stable = view is not None and view.frame.jpeg == sample.frame.jpeg
+                                view = sample
+                                if stable:
+                                    break
                     changed = view is not None and view.frame.jpeg != before_jpeg
                     mutated_lines = [r.line for r in receipts if r.mutated]
                     sig = "; ".join(mutated_lines)

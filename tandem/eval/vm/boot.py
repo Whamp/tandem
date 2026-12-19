@@ -43,7 +43,10 @@ def check_host(*, shell: bool = False, conversations: bool = False) -> None:
     if conversations:
         required.extend(Path("/usr/bin") / tool for tool in ("omawrite", "folio", "zenity"))
     if shell or conversations:
-        required.extend(Path("/usr/bin") / tool for tool in ("quickshell", "wtype", "gio", "omacalc", "tesseract"))
+        required.extend(
+            Path("/usr/bin") / tool
+            for tool in ("quickshell", "wtype", "ydotool", "ydotoold", "gio", "omacalc", "tesseract")
+        )
         required.extend(
             (
                 Path("/usr/share/omarchy/shell/shell.qml"),
@@ -87,7 +90,7 @@ def build_initramfs(root: Path, archive: Path) -> None:
     (root / "lib64/ld-linux-x86-64.so.2").symlink_to("../lib/ld-linux-x86-64.so.2")
     # Preserve dependency order and load shared modules once.
     modules = {}
-    for driver in ("9p", "9pnet_virtio", "bochs", "virtio_input", "virtio_console"):
+    for driver in ("9p", "9pnet_virtio", "bochs", "virtio_input", "virtio_console", "uinput"):
         deps = subprocess.check_output(["modprobe", "--show-depends", driver], text=True)
         for line in deps.splitlines():
             if line.startswith("insmod "):

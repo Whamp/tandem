@@ -130,8 +130,8 @@ async def window_text(image: Image.Image, app: str) -> str:
         # The keypad digits are unrelated to the number being displayed.
         return await read_visible_text(image.crop((0, h // 11, w, h * 27 // 100)), enlarge=False)
     elif app == "omawrite" and w > 120 and h > 100:
-        # Leave out the status line and narrow side gutters.
-        body = image.crop((16, 0, w - 16, h - 42))
+        # Exclude margins, where the pointer can land as a new tile maps.
+        body = image.crop((16, 24, w - 16, h - 42))
         if body.convert("L").resize((1, 1)).tobytes()[0] < 85:
             return "Document: " + (await field_text(body) or "(no text detected)")
     elif app == "folio" and w > 180 and h > 60:
@@ -152,9 +152,12 @@ async def desktop_text(view: Snapshot, *, text_only: bool) -> str:
         async with asyncio.timeout(2):
             layer = await menu_layer()
             if layer:
-                text = "The Omarchy menu has keyboard focus over the current window."
+                focus = "The Omarchy menu has keyboard focus over the current window."
+                text = focus + " Items unreadable. Wait for a fresh view before selecting or reporting success."
                 if which("tesseract") and layer["w"] >= MENU_WIDTH:
-                    text += "\n" + await read_menu(layer)
+                    menu = await read_menu(layer)
+                    if menu:
+                        text = focus + "\n" + menu
             elif text_only and not view.table.elements and which("tesseract"):
                 with Image.open(BytesIO(frame.jpeg)) as image:
                     visible = await window_text(image, view.window["class"])

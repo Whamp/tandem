@@ -54,6 +54,10 @@ chown -R 1000:1000 "$HOME" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 export SEATD_VTBOUND=0
 chown 1000:1000 /dev/dri/card* /dev/tandem
+if [[ -x /usr/bin/ydotoold && -c /dev/uinput ]]; then
+    export YDOTOOL_SOCKET=/run/user/1000/ydotool.sock
+    ydotoold -p "$YDOTOOL_SOCKET" -o 1000:1000 &
+fi
 seatd -g qa &
 for ((i=0; i<100; i++)); do
     [[ -S /run/seatd.sock ]] && break

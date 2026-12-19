@@ -62,6 +62,12 @@ async def open_target(name, names, windows, stop):
 
 
 def key_command(keys):
+    # wtype assigns a temporary keymap. Hyprland matched the first virtual
+    # code as Escape for both Super+Space and Super+Escape. Send physical
+    # codes for compositor shortcuts so the user's own bindings decide.
+    if any(key in {"cmd", "super", "rightcmd"} for key in keys[:-1]):
+        chord = [hold_commands(key, "left") for key in keys]
+        return ["ydotool", "key", "-d", "0", *(down[1] for down, _ in chord), *(up[1] for _, up in reversed(chord))]
     modifiers = {"control": "ctrl", "cmd": "logo", "super": "logo", "option": "alt", "shift": "shift"}
     aliases = {
         "return": "Return",
@@ -139,6 +145,18 @@ def hold_commands(key, button):
         "rightcmd": "RIGHTMETA",
         "rightoption": "RIGHTALT",
         "rightcontrol": "RIGHTCTRL",
+        "+": "KPPLUS",
+        "-": "MINUS",
+        "=": "EQUAL",
+        "[": "LEFTBRACE",
+        "]": "RIGHTBRACE",
+        "/": "SLASH",
+        ".": "DOT",
+        ",": "COMMA",
+        ";": "SEMICOLON",
+        "'": "APOSTROPHE",
+        "\\": "BACKSLASH",
+        "`": "GRAVE",
     }
     code = ecodes.ecodes.get("KEY_" + linux.get(key, key.upper()))
     if code is None:

@@ -4,7 +4,7 @@ import asyncio
 import json
 from collections.abc import AsyncGenerator
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from PIL import Image
@@ -93,6 +93,9 @@ def test_confirmation_fixture_requires_guest_and_distinguishes_notification_from
         active.return_value["class"] = "tandem-one"
         assert not asyncio.run(confirm('type "Saturn"'))
         assert not asyncio.run(confirm("press return"))
+        active.return_value["menu"] = True
+        assert asyncio.run(confirm("press return"))
+        assert not asyncio.run(confirm('type "Saturn"'))
 
 
 def checkpoints(request: Request, inputs: list[tuple[str, Screen]], final: Screen) -> list[dict]:
@@ -225,5 +228,74 @@ def test_recording_holds_the_previous_frame_across_a_slow_capture(tmp_path: Path
         ):
             await recording.sample_display(Mock(), tmp_path, pipe, 0, stopped)
         assert [call.args[0] for call in pipe.write.call_args_list] == [first.tobytes()] * 3 + [last.tobytes()]
+
+    asyncio.run(run())
+
+
+def test_super_shortcuts_keep_distinct_physical_keys_and_release_modifiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    from brain_host import as_brain_host
+    from freefall.act.keys import parse_combo
+    from tandem.inputs import key_command
+
+    pytest.importorskip("evdev")
+    as_brain_host(monkeypatch, "linux")
+    for chord, code in [("super+space", 57), ("super+escape", 1), ("super+1", 2)]:
+        invocation = key_command(parse_combo(chord))
+        assert invocation[:2] == ["ydotool", "key"]
+        assert invocation[-4:] == ["125:1", f"{code}:1", f"{code}:0", "125:0"]
+    assert key_command(parse_combo("super+shift+s"))[-6:] == ["125:1", "42:1", "31:1", "31:0", "42:0", "125:0"]
+    assert key_command(parse_combo("ctrl+l"))[0] == "wtype"
+
+
+def test_origin_is_an_open_window_from_the_start_of_the_warm_conversation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from brain_host import as_brain_host
+    from freefall.safety.killswitch import KillSwitch
+    from tandem import screen
+    from tandem.continuous import ContinuousLoop
+    from tandem.native_hub import NativeHub
+    from tandem.perception import ScreenWatcher
+
+    as_brain_host(monkeypatch, "linux")
+
+    async def run() -> None:
+        prompts = []
+
+        async def stream_turn(prompt, **kwargs) -> AsyncGenerator[str, None]:
+            prompts.append(prompt)
+            yield 'done "OK"'
+
+        watcher = Mock(spec=ScreenWatcher)
+        planner = Mock(
+            name="test",
+            stream_turn=stream_turn,
+            supports_images=True,
+            has_thread=True,
+            last_metrics=conversation_guest.TurnMetrics(),
+            interrupt=AsyncMock(),
+        )
+        loop = ContinuousLoop(
+            planner=planner,
+            names={},
+            live=False,
+            drive=False,
+            stop=KillSwitch(),
+            watcher=watcher,
+            native_hub=NativeHub(providers=[]),
+            status=lambda _: None,
+        )
+        windows = [
+            {"address": f"0x{i}", "class": "terminal", "title": f"term {i}", "at": [0, 0], "size": [320, 240]}
+            for i in (1, 2)
+        ]
+        with patch("tandem.continuous.desktop_text", return_value=""):
+            for current, available in ((windows[0], windows), (windows[1], windows), (windows[1], windows[1:])):
+                frame = Frame(b"", 320, 240, 0)
+                view = screen.Snapshot(current, frame, *screen.controls(current, frame, []))
+                watcher.windows.return_value = available
+                watcher.latest.return_value = view
+                watcher.refresh_now.return_value = view
+                await loop.submit_speech("Hey Tandem, which window?", wait=True)
+        assert len(prompts) == 3 and "conversation: Window 0x1" in prompts[1]
+        assert "Window 0x1" not in prompts[2]
 
     asyncio.run(run())

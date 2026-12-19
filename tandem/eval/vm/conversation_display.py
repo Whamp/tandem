@@ -82,7 +82,7 @@ def read_screen(image: Image.Image, state: dict) -> Screen:
         if "789456123" in re.sub(r"\D", "", read_text(frame)):
             return Screen(app, read_text(frame.crop((0, h // 11, w, h * 27 // 100))))
     elif app == "omawrite" and state["title"].endswith("Untitled.md - Write"):
-        value = field_value(frame.crop((20, 12, w - 20, h - 42)))
+        value = field_value(frame.crop((20, 24, w - 20, h - 42)))
         if bool(value) == state["title"].startswith("*"):
             return Screen(app, value)
     elif app == "folio" and state["title"] == "Home" and w > 420:

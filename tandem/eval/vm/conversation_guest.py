@@ -37,14 +37,16 @@ async def confirm_fixture(summary: str) -> bool:
     """Play a consenting user for navigation and edits on the disposable desktop.
 
     Phrases like "without submitting" can trigger confirmation even on opening
-    Files. Never approve a submit, arbitrary hotkey, or text in a terminal.
+    Files. Only accept Return on a menu or the one-button notification.
     """
     require_guest()
     summary = summary.removesuffix(" (the focused element is unknown)")
     if summary in {'open "Files"', "press super+space"}:
         return True
     state = await foreground()
-    if state["menu"] or state["class"] not in {"folio", "omawrite", "zenity"}:
+    if state["menu"]:
+        return summary == "press return"
+    if state["class"] not in {"folio", "omawrite", "zenity"}:
         return False
     if state["class"] == "zenity" and state["title"] == "Preview ready":
         return summary == "press return"
