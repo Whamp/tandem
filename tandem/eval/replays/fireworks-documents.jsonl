@@ -1,0 +1,7 @@
+{"task": "papers-edit", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Edit Document\",\"Close Menu\"],[\"Close Menu\",\"Edit Document\"]]", "ms": 607.7}
+{"task": "papers-search", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Search\",\"Perform a Search\"],[\"Search\",\"1\"]]", "ms": 558.5}
+{"task": "xournal-backtrack", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Go to last page\",\"4\"],[\"Go to first page\",\"1\"]]", "ms": 541.7}
+{"task": "xournal-end", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Go to last page\",\"4\"],[\"Zoom in\",\"+\"]]", "ms": 485.7}
+{"task": "xournal-read", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Next\",\"2\"],[\"Go to last page\",\"4\"],[\"Go to first page\",\"1\"]]", "ms": 543.9}
+{"task": "xournal-return", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Zoom in\",\"+\"],[\"Go to last page\",\"4\"],[\"Zoom to 100%\",\"100%\"]]", "ms": 635.9}
+{"task": "xournal-step", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[[\"Next\",\"2\"],[\"Zoom in\",\"+\"],[\"Next\",\"3\"]]", "ms": 464.2}

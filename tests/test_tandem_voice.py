@@ -210,3 +210,21 @@ def test_followup_waits_for_the_first_request() -> None:
     with patch.object(voice, "utterances", phrases), patch.object(session, "handle", handle):
         asyncio.run(session.listen(phrases(), lambda _: next(speech), voiced=any, replay=False))
     assert session.stop.stopped and seen == ["Show my tabs", "Which one is active?"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_fireworks_voice_uses_low_effort_without_live_input(monkeypatch, legacy):
+    from argparse import Namespace
+
+    async def check_session(session, wav):
+        assert not session.live
+        assert session.service.prefix == []
+        assert session.planner == voice.FIREWORKS
+        provider = session.legacy_provider if legacy else session.loop_planner.provider
+        assert isinstance(provider, voice.FireworksPlanner)
+        assert provider.reasoning_effort == "low"
+
+    monkeypatch.setattr(voice.DecisionService, "start", AsyncMock())
+    monkeypatch.setattr(voice, "listen_with_parakeet", check_session)
+    args = Namespace(planner="fireworks", legacy_loop=legacy, live=False, notify=False, wav=None)
+    asyncio.run(voice.run_voice(args))

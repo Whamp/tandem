@@ -9,7 +9,7 @@ from typing import Any
 
 from tandem.eval.desktop import DATA, cases, collect
 from tandem.eval.live_desktop import score_desktop_step
-from tandem.eval.planner import DEEPSEEK, TERRA
+from tandem.eval.planner import DEEPSEEK, EFFORTS
 from tandem.eval.state import state_prompt
 
 
@@ -70,7 +70,7 @@ def search_trials() -> dict[tuple[str, str], Counter[str]]:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=[DEEPSEEK, TERRA], required=True)
+    parser.add_argument("--model", choices=EFFORTS, required=True)
     parser.add_argument("--collect", type=Path, help="Use the subscription at low effort and write new predictions")
     args = parser.parse_args()
     if args.collect:

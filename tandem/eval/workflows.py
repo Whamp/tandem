@@ -10,9 +10,10 @@ from typing import Any
 
 from tandem.eval.desktop import DATA, collect
 from tandem.eval.live_desktop import execute_desktop_step
-from tandem.eval.planner import DEEPSEEK, TERRA
+from tandem.eval.planner import EFFORTS
 from tandem.eval.state import FIELDS, TASKS, WORKFLOWS, valid_state_plan
 from tandem.eval.traces import recording
+from tandem.fireworks import FIREWORKS
 
 
 def workflow_prompt(task: str, before: dict[str, str]) -> str:
@@ -118,14 +119,26 @@ def workflow_verified(run: dict[str, Any]) -> bool:
     return True
 
 
+def matches_recorded_workflow(plan: dict[str, Any]) -> bool:
+    """Compare a new plan with successful recorded steps without dispatching it."""
+    for run in map(json.loads, (DATA / "workflow-runs.jsonl").read_text().splitlines()):
+        if run["task"] == plan["task"] and "fault" not in run and workflow_verified(run):
+            return workflow_verified(dict(run, answer=plan["answer"]))
+    raise ValueError(f"No successful recording for {plan['task']}")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=[DEEPSEEK, TERRA], required=True)
+    parser.add_argument("--model", choices=EFFORTS, required=True)
     parser.add_argument("--collect", type=Path, help="Request new low-effort plans without executing them")
     args = parser.parse_args()
     if args.collect:
         prompts = {task: workflow_prompt(task, spec["start"]) for task, spec in WORKFLOWS.items()}
         asyncio.run(collect(args.model, "low", args.collect, prompts=prompts))
+    if args.collect or args.model == FIREWORKS:
+        source = args.collect or DATA / "fireworks-workflows.jsonl"
+        for plan in map(json.loads, source.read_text().splitlines()):
+            print(plan["task"], "matched" if matches_recorded_workflow(plan) else "different")
     else:
         for run in map(json.loads, (DATA / "workflow-runs.jsonl").read_text().splitlines()):
             if run["model"] == args.model:

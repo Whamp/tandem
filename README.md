@@ -70,6 +70,8 @@ scripts/tandem calibrate
 ```sh
 # Dry-run preview (default; does not send input)
 scripts/tandem on --planner terra
+# Alternatively, use Fireworks Nexus with low reasoning effort in dry run.
+scripts/tandem on --planner fireworks
 
 # Live mode with confirmation-gated keyboard/pointer Drive consent
 scripts/tandem on --live --planner terra --ask-drive

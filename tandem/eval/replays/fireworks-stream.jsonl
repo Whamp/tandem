@@ -1,0 +1,17 @@
+{"task": "t3-find", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Find in current thread\", \"search scoped to current thread\"]", "ms": 629}
+{"task": "t3-terminal", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Toggle terminal drawer\", \"terminal visible\"]", "ms": 520}
+{"task": "t3-ambiguous", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[null,null]", "ms": 631}
+{"task": "messages-menu", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Main menu\", \"Archived and Spam & blocked visible\"]", "ms": 546}
+{"task": "messages-compose", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Start chat\",\"recipient field visible\"]", "ms": 455}
+{"task": "messages-missing", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[null,null]", "ms": 857}
+{"task": "calendar-next", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Next day\", \"Thursday, December 17\"]", "ms": 548}
+{"task": "calendar-back", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Previous day\", \"Wednesday, December 16\"]", "ms": 584}
+{"task": "browser-files", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Downloads\", \"chrome://downloads/\"]", "ms": 442}
+{"task": "browser-history", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"History\",\"chrome://history/\"]", "ms": 447}
+{"task": "menu-style", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Appearance\", \"Theme, Background and Font visible\"]", "ms": 540}
+{"task": "menu-power", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"System\", \"About, Lock and Logout visible\"]", "ms": 473}
+{"task": "apps-notes", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Xournal++\", \"Xournal++ focused\"]", "ms": 378}
+{"task": "apps-nightly", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"T3 Code (Nightly)\", \"T3 Code (Nightly) focused\"]", "ms": 437}
+{"task": "apps-missing", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[null,null]", "ms": 561}
+{"task": "shell-audio", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Audio\", \"OUTPUT and INPUT visible\"]", "ms": 434}
+{"task": "shell-notices", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Open notification history\", \"notification history visible\"]", "ms": 494}

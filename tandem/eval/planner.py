@@ -8,11 +8,16 @@ import httpx
 from freefall.providers import chatgpt
 from freefall.types import Message
 from tandem.eval.traces import recording
+from tandem.fireworks import FIREWORKS, FireworksPlanner
 
 DEEPSEEK = "deepseek-v4.1-flash"
 TERRA = "gpt-6.1-terra"
 GO_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
-EFFORTS = {DEEPSEEK: ("low", "medium", "high", "max"), TERRA: ("low", "medium", "high", "xhigh", "max", "ultra")}
+EFFORTS = {
+    FIREWORKS: ("low",),
+    DEEPSEEK: ("low", "medium", "high", "max"),
+    TERRA: ("low", "medium", "high", "xhigh", "max", "ultra"),
+}
 
 
 class Terra(chatgpt.ChatGPTProvider):
@@ -27,7 +32,7 @@ class Terra(chatgpt.ChatGPTProvider):
 async def plan(
     prompt: str, *, effort: str, model: str = DEEPSEEK, terra: Terra | None = None, session: str | None = None
 ) -> str:
-    """Request text via OpenCode Go (Agent Vault) or an explicitly selected Terra client."""
+    """Request text from the selected subscription planner."""
     with recording("planner", model=model, effort=effort, prompt=prompt) as trace:
         answer = await request_plan(prompt, effort, model, terra, session)
         trace["answer"] = answer
@@ -41,12 +46,21 @@ async def request_plan(prompt: str, effort: str, model: str, terra: Terra | None
         if terra is None or terra.model != TERRA or terra.effort != effort:
             raise ValueError("Expected a matching Terra client")
         return "".join([chunk async for chunk in terra.stream([Message("user", prompt)])]).strip()
+    if model == FIREWORKS:
+        provider = FireworksPlanner()
+        url = f"{provider.base_url}/chat/completions"
+        headers = provider.headers()
+        request_model = provider.model
+    else:
+        url = GO_URL
+        headers = {"x-opencode-session": session or str(uuid4())}
+        request_model = model
     async with httpx.AsyncClient(timeout=40) as client:
         result = await client.post(
-            GO_URL,
-            headers={"x-opencode-session": session or str(uuid4())},
+            url,
+            headers=headers,
             json={
-                "model": model,
+                "model": request_model,
                 "reasoning_effort": effort,
                 "messages": [{"role": "user", "content": prompt}],
                 "max_tokens": 4096,

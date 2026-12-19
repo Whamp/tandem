@@ -27,6 +27,7 @@ from tandem.desktop import GoPlanner, assist
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
+from tandem.fireworks import FIREWORKS, FireworksPlanner
 from tandem.pi_planner import DEFAULT_PI_MODEL, DEFAULT_PI_THINKING, PiRpcPlanner
 from tandem.screen import preload_controls
 from tandem.speech import BatchTranscriberAdapter, StreamingTranscriber, speech_events
@@ -138,11 +139,11 @@ class VoiceSession:
     ):
         self.live = live
         self.planner = planner
-        self.terra = terra
+        self.legacy_provider = FireworksPlanner() if planner == FIREWORKS and loop_planner is None else terra
         self.loop_planner = loop_planner
         self.status = status
         self.names = app_names()
-        self.service = DecisionService(proxied=planner == DEEPSEEK)
+        self.service = DecisionService(proxied=planner in (DEEPSEEK, FIREWORKS))
         self.drive = False
         self.previous = ""
         self.queue_ms = 0
@@ -186,7 +187,7 @@ class VoiceSession:
                 message = await assist(
                     record,
                     self.names,
-                    self.terra,
+                    self.legacy_provider,
                     self.stop,
                     self.status,
                     self.previous,
@@ -492,15 +493,21 @@ async def run_voice(args: argparse.Namespace) -> None:
                 )
         elif args.planner == "go" and use_continuous:
             loop_planner = StatelessStreamPlanner(GoPlanner())
+        elif args.planner == "fireworks" and use_continuous:
+            loop_planner = StatelessStreamPlanner(FireworksPlanner())
         elif args.planner == "pi":
             loop_planner = PiRpcPlanner(
                 model=getattr(args, "pi_model", DEFAULT_PI_MODEL),
                 thinking=getattr(args, "thinking", DEFAULT_PI_THINKING),
                 cwd=work,
             )
-        planner = {"local": "", "terra": TERRA, "go": DEEPSEEK, "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL)}[
-            args.planner
-        ]
+        planner = {
+            "local": "",
+            "terra": TERRA,
+            "go": DEEPSEEK,
+            "fireworks": FIREWORKS,
+            "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL),
+        }[args.planner]
         session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status, loop_planner=loop_planner)
 
         task = asyncio.current_task()
@@ -606,7 +613,7 @@ def main() -> None:
     parser.add_argument("--live", action="store_true", help="Allow guarded desktop actions")
     parser.add_argument(
         "--planner",
-        choices=["local", "terra", "go", "pi"],
+        choices=["local", "terra", "go", "fireworks", "pi"],
         default="local",
         help="Optional planner for unresolved commands",
     )
@@ -640,6 +647,8 @@ def main() -> None:
     )
     parser.add_argument("--notify", action="store_true", help="Show the listening indicator")
     args = parser.parse_args()
+    if args.planner == "fireworks" and args.effort != "low":
+        parser.error("Fireworks uses low reasoning effort")
     try:
         asyncio.run(run_voice(args))
     except (KeyboardInterrupt, asyncio.CancelledError):

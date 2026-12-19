@@ -9,6 +9,7 @@ from tandem.eval.live_desktop import run_desktop_step, score_desktop_step
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.state import state_confirmed, state_prompt
 from tandem.eval.state_study import recorded_states, replay_predictions, search_trials
+from tandem.fireworks import FIREWORKS
 
 
 def test_hidden_is_distinct_from_unknown():
@@ -61,7 +62,7 @@ def test_thread_search_requires_the_right_scope():
     assert state_confirmed("t3-find", before, {"search_scope": "thread", "terminal": "visible"}, answer)
 
 
-@pytest.mark.parametrize("model", [DEEPSEEK, TERRA])
+@pytest.mark.parametrize("model", [DEEPSEEK, TERRA, FIREWORKS])
 def test_all_recorded_transitions_and_counterexamples(model):
     states = recorded_states()
     rows = [r for r in map(json.loads, (DATA / "state-plans.jsonl").read_text().splitlines()) if r["model"] == model]
@@ -133,6 +134,6 @@ def test_same_app_near_misses(task, wrong_result):
     before, _ = recorded_states()[task]
     saved = map(json.loads, (DATA / "state-plans.jsonl").read_text().splitlines())
     plans = [row for row in saved if row["task"] == task]
-    assert {row["model"] for row in plans} == {DEEPSEEK, TERRA}
+    assert {row["model"] for row in plans} == {DEEPSEEK, TERRA, FIREWORKS}
     for row in plans:
         assert not state_confirmed(task, before, wrong_result, json.loads(row["answer"]))

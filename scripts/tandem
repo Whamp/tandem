@@ -22,12 +22,12 @@ on) shift ;;
     echo "tandem onboard [--scan] [--json] [--write-manifest [PATH]]"
     echo "tandem flag [note]"
     echo "tandem teach [topic|--discard]"
-    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|terra|pi] [--pi-model MODEL]"
+    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|fireworks|terra|pi] [--pi-model MODEL]"
     exit 2
     ;;
 esac
 cmd=("$root/.venv/bin/python" -m tandem.voice --notify "$@")
-if [[ " $* " == *" --planner go "* || " $* " == *" --planner=go "* ]]; then
+if [[ " $* " =~ [[:space:]]--planner(=|[[:space:]])(go|fireworks)[[:space:]] ]]; then
     cmd=("$HOME/.local/bin/agent-vault-run" "${cmd[@]}")
 fi
 exec systemd-run --user --collect --unit="$unit" --working-directory="$root" \

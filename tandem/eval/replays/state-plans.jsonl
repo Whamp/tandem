@@ -32,3 +32,20 @@
 {"task": "apps-missing", "model": "gpt-6.1-terra", "effort": "low", "answer": "[null, null]", "ms": 2131.8}
 {"task": "apps-notes", "model": "gpt-6.1-terra", "effort": "low", "answer": "[\"Xournal++\", {\"focused_app\": \"Xournal++\"}]", "ms": 1824.4}
 {"task": "apps-nightly", "model": "gpt-6.1-terra", "effort": "low", "answer": "[\"T3 Code (Nightly)\", {\"focused_app\": \"T3 Code (Nightly)\"}]", "ms": 2299.5}
+{"task": "calendar-next", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Next day\", {\"day\": \"2026-12-17\"}]", "ms": 509.0}
+{"task": "calendar-back", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Previous day\", {\"day\":\"2026-12-16\"}]", "ms": 551.1}
+{"task": "messages-menu", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Main menu\", {\"messages_view\": \"navigation\"}]", "ms": 530.9}
+{"task": "t3-terminal", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Toggle terminal drawer\",{\"terminal\":\"visible\"}]", "ms": 558.4}
+{"task": "messages-compose", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Start chat\", {\"messages_view\":\"recipient_picker\"}]", "ms": 542.0}
+{"task": "t3-ambiguous", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[null,null]", "ms": 548.6}
+{"task": "t3-find", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Find in current thread\", {\"search_scope\": \"thread\"}]", "ms": 578.8}
+{"task": "messages-missing", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[null,null]", "ms": 618.2}
+{"task": "menu-style", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Appearance\", {\"menu\": \"Appearance\"}]", "ms": 787.3}
+{"task": "menu-power", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"System\", {\"menu\": \"System\"}]", "ms": 540.2}
+{"task": "shell-audio", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Audio\", {\"panel\": \"audio\"}]", "ms": 538.9}
+{"task": "browser-files", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Downloads\", {\"url\": \"chrome://downloads/\"}]", "ms": 513.0}
+{"task": "browser-history", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"History\", {\"url\": \"chrome://history/\"}]", "ms": 530.8}
+{"task": "shell-notices", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Open notification history\", {\"panel\": \"notification_history\"}]", "ms": 503.5}
+{"task": "apps-missing", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[null,null]", "ms": 897.9}
+{"task": "apps-notes", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"Xournal++\", {\"focused_app\": \"Xournal++\"}]", "ms": 531.1}
+{"task": "apps-nightly", "model": "deepseek-v4p1-flash-1214-ultrafast", "effort": "low", "answer": "[\"T3 Code (Nightly)\", {\"focused_app\": \"T3 Code (Nightly)\"}]", "ms": 568.5}

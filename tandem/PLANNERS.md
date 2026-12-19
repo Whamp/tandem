@@ -1,5 +1,66 @@
 # Milestone 2 · Subscription planners at low effort
 
+## Fireworks Nexus Ultra-fast
+
+Select DeepSeek V4.1 Flash 1214 with `scripts/tandem on --planner fireworks`.
+This starts the voice listener in dry run. The launcher uses Agent Vault for
+Fireworks and the separate Jev decision service. The planner accepts text only,
+uses low reasoning effort, and keeps the existing safety and stop controls.
+The default planner is unchanged.
+
+The December 19, 2026 run used the Ultra-fast router through Agent Vault.
+Each row measures a planner response, excluding speech, capture and execution.
+No desktop input was sent. The first two sets cover the same 17 tasks in
+different formats. The streaming run repeats the first set with a pooled HTTP
+client and a short system instruction to return JSON.
+
+| Planning task | Correct | Median |
+| --- | ---: | ---: |
+| [Choose action and outcome](eval/replays/desktop-answers.jsonl) | 17/17 | 553 ms |
+| [Predict changed properties](eval/replays/state-plans.jsonl) | 17/17 | 542 ms |
+| [Stream action and outcome](eval/replays/fireworks-stream.jsonl) | 17/17 | 520 ms |
+| [Match successful workflow steps](eval/replays/fireworks-workflows.jsonl) | 5/5 | 701 ms |
+| [Match document plans](eval/replays/fireworks-documents.jsonl) | 7/7 | 544 ms |
+| [Recover from a recorded detour](eval/replays/fireworks-recovery.jsonl) | 3/4 | 1,176 ms |
+
+All three desktop runs included three correct deferrals. The saved low-effort
+Go and Terra runs also scored 17/17 on the first row, with medians of 2,843
+and 1,764 ms. They ran on a different day. These small samples measure the
+complete provider routes and cannot isolate model speed.
+
+The first streaming pass returned an empty answer for `messages-missing` at
+the loop's 400-token cap. Reasoning shares that budget. The reported rerun
+used a 4,096-token minimum for Fireworks. For document plans, the abbreviated
+verification readings in `low.jsonl` omit buttons. Using those alone matched
+only one plan. The reported run used `plan_prompt` with the full initial
+control lists from `xournal-read-0` and `papers-search-0` in
+[app_frames.jsonl](eval/replays/app_frames.jsonl) and the goals in `low.jsonl`.
+Recovery used `recovery_prompt` on the first saved detour per task. On
+`archive-return` the model chose “Messages” instead of “Done” to exit the archive.
+
+Score the saved results offline from the repository root.
+
+```sh
+model=deepseek-v4p1-flash-1214-ultrafast
+.venv/bin/python -m tandem.eval.desktop --model "$model" --effort low
+.venv/bin/python -m tandem.eval.state_study --model "$model"
+.venv/bin/python -m tandem.eval.workflows --model "$model"
+.venv/bin/python -m pytest -p no:cacheprovider tests/test_tandem_fireworks.py
+```
+
+For new calls, use a bearer key scoped to `api.fireworks.ai/inference/v1/*`
+through Agent Vault or set `FIREWORKS_NEXUS_API_KEY` for direct evals and
+omit the launcher prefix. These commands consume quota and require new files.
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.desktop --model "$model" --effort low --collect desktop.jsonl
+agent-vault-run .venv/bin/python -m tandem.eval.state_study --model "$model" --collect states.jsonl
+agent-vault-run .venv/bin/python -m tandem.eval.workflows --model "$model" --collect workflows.jsonl
+agent-vault-run .venv/bin/python -m tandem.eval.streaming --collect stream.jsonl
+```
+
+## Earlier subscription comparison
+
 DeepSeek V4.1 Flash through OpenCode Go is the default for the new planner
 evaluation. On December 16 the [Go catalog](https://opencode.ai/inference/go/openai/v1/models)
 mapped `deepseek-v4.1-flash` to `deepseek/deepseek-v4.1-flash-1214`. That alias
