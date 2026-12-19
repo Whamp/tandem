@@ -159,6 +159,23 @@ def dialog_entry(image: Image.Image) -> Image.Image | None:
     return None
 
 
+def write_body(image: Image.Image) -> Image.Image:
+    """Exclude Write's chrome and the arrow Hyprland can center on refocus."""
+    w, h = image.size
+    gray = image.convert("L")
+    x, y = (w + 1) // 2, h // 2
+    # A software pointer can survive a capture without a cursor request.
+    # Look for its bright vertical and diagonal edges around a dark core.
+    arrow = gray.crop((x, y + 1, x + 12, y + 21)).tobytes()
+    for i in range(4, 11):
+        row = arrow[12 * i : 12 * (i + 1)]
+        if row[0] < 180 or row[i] < 180 or row[1] > 50:
+            break
+    else:
+        gray.paste(0, (x, y, x + 12, y + 21))
+    return gray.crop((16, 24, w - 16, h - 42))
+
+
 async def window_text(image: Image.Image, app: str) -> str:
     """Read the content area of stock Omarchy apps, with full-window OCR as a fallback."""
     w, h = image.size
@@ -170,9 +187,8 @@ async def window_text(image: Image.Image, app: str) -> str:
         # The keypad digits are unrelated to the number being displayed.
         return await read_visible_text(image.crop((0, h // 11, w, h * 27 // 100)), enlarge=False)
     elif app == "omawrite" and w > 120 and h > 100:
-        # Exclude margins, where the pointer can land as a new tile maps.
-        body = image.crop((16, 24, w - 16, h - 42))
-        if body.convert("L").resize((1, 1)).tobytes()[0] < 85:
+        body = write_body(image)
+        if body.resize((1, 1)).tobytes()[0] < 85:
             return "Document: " + (await field_text(body) or "(no text detected)")
     elif app == "folio" and w > 180 and h > 60:
         # Search and location share one outline. Search adds a right-hand hint.

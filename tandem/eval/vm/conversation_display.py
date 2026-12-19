@@ -45,6 +45,26 @@ def field_value(crop: Image.Image) -> str:
     return read_text(tight.resize((tight.width * 3, tight.height * 3))) or "(unreadable)"
 
 
+def clear_below_first_line(frame: Image.Image) -> bool:
+    """Write tasks require one line at most. Reject extra ink even if OCR skips it."""
+    w, h = frame.size
+    below = frame.crop((20, 72, w - 20, h - 42)).convert("L")
+    bounds = below.point(lambda x: 255 * (x > 90)).getbbox()
+    if not bounds:
+        return True
+    # QEMU also draws the pointer. Only accept a single stock arrow with
+    # its full diagonal outline and black interior in the lossless capture.
+    mark = below.crop(bounds)
+    if mark.size != (12, 20):
+        return False
+    pixels = mark.tobytes()
+    for i in range(3, 11):
+        row = pixels[mark.width * i : mark.width * (i + 1)]
+        if row[0] != 255 or row[1] != 0 or row[i] <= 220:
+            return False
+    return True
+
+
 def editing_files_bar(frame: Image.Image) -> bool:
     """Check for both sides of the stock Files edit outline."""
     return all(frame.getpixel(p) == (255, 214, 10) for p in ((35, 8), (200, 8), (410, 40)))
@@ -85,8 +105,10 @@ def read_screen(image: Image.Image, state: dict) -> Screen:
     elif app == "omacalc":
         if "789456123" in re.sub(r"\D", "", read_text(frame)):
             return Screen(app, read_text(frame.crop((0, h // 11, w, h * 27 // 100))))
-    elif app == "omawrite" and state["title"].endswith("Untitled.md - Write"):
-        value = field_value(frame.crop((20, 24, w - 20, h - 42)))
+    elif app == "omawrite" and state["title"].endswith("Untitled.md - Write") and w > 40 and h > 114:
+        if not clear_below_first_line(frame):
+            return UNKNOWN
+        value = field_value(frame.crop((20, 24, w - 20, 72)))
         if bool(value) == state["title"].startswith("*"):
             return Screen(app, value)
     elif app == "folio" and state["title"] == "Home" and w > 420:

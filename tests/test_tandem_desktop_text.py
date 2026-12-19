@@ -5,7 +5,7 @@ from io import BytesIO
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from freefall.types import Frame
 from tandem import desktop_text, screen
@@ -133,6 +133,25 @@ def test_editor_omits_caret_and_status_but_keeps_the_last_letter() -> None:
         image.paste("white", (95, 47, 119, 64))
         assert asyncio.run(desktop_text.window_text(image, "omawrite")) == "Document: text"
         assert read.call_args.args[0].tobytes().count(255) == 24 * 17
+
+
+def test_write_ignores_the_centered_arrow_but_keeps_text_on_other_lines() -> None:
+    image = Image.new("RGB", (613, 732), "#101010")
+    image.paste("white", (120, 42, 121, 68))
+    # Focusing an already open tile can warp the pointer to its center.
+    arrow = [(307, 367), (318, 378), (313, 378), (316, 386), (311, 379), (307, 383)]
+    ImageDraw.Draw(image).polygon(arrow, fill="black", outline="white")
+    jpeg = BytesIO()
+    image.save(jpeg, format="JPEG", quality=75)
+    with patch.object(desktop_text, "read_visible_text", return_value="text") as read:
+        assert "no text detected" in asyncio.run(desktop_text.window_text(Image.open(jpeg), "omawrite"))
+        read.assert_not_called()
+        image.paste("white", (120, 450, 160, 462))
+        assert asyncio.run(desktop_text.window_text(image, "omawrite")) == "Document: text"
+        assert read.call_args.args[0].tobytes().count(255) >= 40 * 12
+        image.paste("white", (307, 367, 319, 387))
+        asyncio.run(desktop_text.window_text(image, "omawrite"))
+        assert read.call_args.args[0].tobytes().count(255) >= 40 * 12 + 12 * 20
 
 
 @pytest.mark.parametrize(

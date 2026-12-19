@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from freefall.providers.base import ProviderError
 from freefall.types import Frame
@@ -224,6 +224,22 @@ def test_replay_uses_the_active_tile_and_rejects_replaced_pixels(tmp_path: Path)
     image.paste("#7c2846", (10, 10, 175, 190))
     image.save(tmp_path / "00.png")
     assert read_events(tmp_path)[0]["screen"] == Screen("unknown")
+
+
+def test_write_checks_below_the_first_line_even_with_the_pointer_visible() -> None:
+    image = Image.new("RGB", (680, 800), "white")
+    image.paste("#101010", (24, 28, 637, 760))
+    state = {"class": "omawrite", "title": "* Untitled.md - Write", "menu": False, "at": [24, 28], "size": [613, 732]}
+    image.paste("white", (144, 72, 204, 90))
+    arrow = [(331, 395), (342, 406), (337, 406), (340, 414), (335, 407), (331, 411)]
+    ImageDraw.Draw(image).polygon(arrow, fill="black", outline="white")
+    with patch.object(conversation_display, "read_text", return_value="Summit"):
+        assert conversation_display.read_screen(image, state) == Screen("omawrite", "Summit")
+        extra = image.copy()
+        extra.paste("white", (144, 102, 193, 119))
+        assert conversation_display.read_screen(extra, state) == conversation_display.UNKNOWN
+        image.paste("white", (331, 395, 343, 415))
+        assert conversation_display.read_screen(image, state) == conversation_display.UNKNOWN
 
 
 def test_dialog_requires_the_actual_label_even_if_the_window_title_matches() -> None:
