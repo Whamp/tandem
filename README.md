@@ -119,6 +119,7 @@ Machine-local paths and calendar settings live outside Git at `~/.config/tandem/
 - [Subscription and streaming planners](tandem/PLANNERS.md)
 - [Live desktop results](tandem/DESKTOP.md)
 - [Multi-step workflows](tandem/WORKFLOWS.md)
+- [Disposable Omarchy VM checks](tandem/VM.md)
 - [Persistent sessions](tandem/SESSIONS.md)
 - [Recovery and trace collection](tandem/RECOVERY.md)
 - [Milestone 1: control selection](tandem/MILESTONE-1.md)

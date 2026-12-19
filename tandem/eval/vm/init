@@ -1,0 +1,58 @@
+#!/bin/bash
+set -eu
+# Only PID 1 in the disposable initramfs may set up the guest.
+[[ $$ == 1 && -f /000.ko ]] || exit 1
+export PATH=/bin:/usr/bin LD_LIBRARY_PATH=/lib
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+for module in /*.ko; do insmod "$module"; done
+share() {
+    mount -t 9p -o ro,trans=virtio,version=9p2000.L,msize=512000,cache=loose "$1" "$2"
+}
+share usr /usr
+unset LD_LIBRARY_PATH
+export PATH=/usr/bin:/usr/share/omarchy/bin
+ln -s /usr/bin/sh /bin/sh
+ln -s /usr/lib/modules /lib/modules
+mkdir -p /project/{tandem,freefall} /var/{tmp,cache,log} /run/{user/1000,dbus} /dev/{shm,pts} /etc/fonts /home/qa/.config/hypr
+share tandem /project/tandem
+share freefall /project/freefall
+share packages /packages
+share python /python
+mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /dev/shm
+chmod 1777 /tmp /var/tmp /dev/shm
+mv /etc/fonts.conf /etc/fonts/
+ln -s /usr/share/fontconfig/conf.default /etc/fonts/conf.d
+echo 'root:x:0:0::/root:/bin/bash' >/etc/passwd
+echo 'qa:x:1000:1000::/home/qa:/bin/bash' >>/etc/passwd
+printf 'root:x:0:\nqa:x:1000:qa\n' >/etc/group
+dbus-uuidgen --ensure=/etc/machine-id
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger
+udevadm settle
+export HOME=/home/qa USER=qa XDG_RUNTIME_DIR=/run/user/1000 LIBSEAT_BACKEND=seatd
+export PYTHONPATH=/project:/packages PYTHONDONTWRITEBYTECODE=1
+cat > "$HOME/.config/hypr/hyprland.lua" <<'LUA'
+dofile("/usr/share/omarchy/default/hypr/bootstrap.lua")
+require("default.hypr.helpers")
+require("default.hypr.monitors")
+require("default.hypr.toggles.no-animations")
+o.window("tandem-two", { workspace = "2 silent" })
+o.window("tandem-one", { workspace = "1" })
+hl.on("hyprland.start", function() hl.exec_cmd("/python/bin/python3 -m tandem.eval.vm.guest > /tmp/guest.log 2>&1") end)
+LUA
+chown -R 1000:1000 "$HOME" "$XDG_RUNTIME_DIR" /dev/ttyS1
+chmod 700 "$XDG_RUNTIME_DIR"
+stty -F /dev/ttyS1 raw -echo
+export SEATD_VTBOUND=0
+chown 1000:1000 /dev/dri/card*
+seatd -g qa &
+touch /run/tandem-vm /tmp/guest.log
+chown 1000:1000 /tmp/guest.log
+tail -F /tmp/guest.log &
+mkdir -p /tmp/.X11-unix
+chmod 1777 /tmp/.X11-unix
+ln -s /usr/lib/os-release /etc/os-release
+setpriv --reuid=1000 --regid=1000 --clear-groups dbus-run-session -- start-hyprland || { sleep 1; cat "$HOME"/.cache/hyprland/*.txt; sleep 1; }
