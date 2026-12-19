@@ -111,8 +111,10 @@ def build_system_prompt(*, t3_available: bool = False, mode: str, native_hint: s
     elif mode == "drive" and Path("/usr/share/omarchy/shell/shell.qml").is_file():
         parts.append(
             "On stock Omarchy, Super+Escape opens the System menu. Up and Down move the selection. "
-            "Right opens a submenu. Left or Backspace goes up one level. "
-            "Escape dismisses the whole menu. Press it once, then check the new screen before sending more input."
+            "With no filter, Left or Backspace goes back to the parent menu. "
+            "Right opens a submenu or runs the highlighted action. Check the selection first. "
+            "Escape dismisses the whole menu unless a filter is active, in which case it clears the filter. "
+            "Press Escape once, then check the new screen before sending more input."
         )
     return "\n\n".join(parts)
 

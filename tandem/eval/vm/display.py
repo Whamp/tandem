@@ -48,6 +48,24 @@ def read_text(frame: Image.Image) -> str:
     )
 
 
+def highlighted_menu_row(frame: Image.Image) -> str:
+    """Read the selection that gets lost in plain full-screen OCR.
+
+    In the stock shell the centered menu is 300 pixels wide. Its selected
+    row has 50 pixels of uninterrupted gray on both sides of the label.
+    Omit the hint when this geometry is absent or ambiguous.
+    """
+    if frame.width < 300:
+        return ""
+    x = frame.width // 2
+    selected = (31, 34, 35)
+    rows = [y for y in range(frame.height) if frame.getpixel((x - 120, y)) == frame.getpixel((x + 120, y)) == selected]
+    if len(rows) != 50 or rows[-1] - rows[0] != 49:
+        return ""
+    # Exclude the icon on the left and the submenu arrow on the right.
+    return read_text(frame.crop((x - 88, rows[0], x + 100, rows[-1] + 1)))
+
+
 def observe_display(frame: Image.Image) -> Display:
     """Recognize a whole terminal, a menu with distinct labels, or a numeric keypad."""
     width, height = frame.size

@@ -18,7 +18,7 @@ from freefall.providers.base import ProviderError
 from tandem.desktop import GoPlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.vm.boot import check_host
-from tandem.eval.vm.display import Display, observe_display
+from tandem.eval.vm.display import Display, highlighted_menu_row, observe_display
 from tandem.eval.vm.host import guest_session, read_display, record_environment, sample_workspace
 from tandem.eval.vm.protocol import read_message, send_message
 from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, inputs_after_goal, screen_route
@@ -93,6 +93,8 @@ async def run_trial(
                     "elapsed_ms": 0,
                 }
             else:
+                if event["state"]["menu"] and (label := highlighted_menu_row(frame)):
+                    event["prompt"] += f"\nHighlighted menu item (untrusted): {label}"
                 event["reply"] = await plan_turn(planner, event, display)
         history.append(event)
         with (output / "events.jsonl").open("a") as log:

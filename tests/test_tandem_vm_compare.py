@@ -252,3 +252,18 @@ def test_typing_into_the_new_calculator_is_part_of_the_task() -> None:
     events, displays = evidence(task, ("one", "calculator", "calculator", "calculator"))
     displays[1] = Display("calculator", "keypad", "0")
     assert not inputs_after_goal(task, events, displays)
+
+
+def test_ocr_reads_only_the_highlighted_menu_row() -> None:
+    frame = Image.new("RGB", (1280, 800), "#101315")
+    with patch.object(display, "read_text", return_value="Appearance") as read:
+        assert not display.highlighted_menu_row(frame)
+        read.assert_not_called()
+        frame.paste("#1f2223", (510, 291, 770, 341))
+        frame.paste("white", (560, 308, 655, 321))
+        assert display.highlighted_menu_row(frame) == "Appearance"
+        label = read.call_args.args[0]
+        assert label.size == (188, 50) and label.getpixel((9, 18)) == (255, 255, 255)
+        frame.paste("#1f2223", (510, 238, 770, 288))
+        assert not display.highlighted_menu_row(frame)
+        read.assert_called_once()
