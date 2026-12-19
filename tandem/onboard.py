@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from tandem.native_apps import _expand_path, load_provider_config
 from tandem.native_hub import NativeHub
 from tandem.native_signal import discover_signal_accounts, discover_signal_socket
 
@@ -29,7 +30,6 @@ DEFAULT_MANIFEST_PATH = Path.home() / ".config/tandem/native-apps.json"
 
 # Webapp hosts already handled by a faster built-in Tandem native provider.
 _WEBAPP_BUILTIN_MAP: dict[str, str] = {
-    "tasks.example.com": "done",
     "calendar.google.com": "calendar",
     "mail.google.com": "email",
     "mail.proton.me": "email",
@@ -42,10 +42,6 @@ _WEBAPP_FLOW_HINTS: dict[str, str] = {
     "web.whatsapp.com": "whatsapp",
     "messages.google.com": "messages",
     "mail.google.com": "gmail",
-    "www.amazon.com": "amazon",
-    "www.costco.com": "costco",
-    "www.example-grocer.com": "grocer",
-    "www.hellofresh.com": "hellofresh",
 }
 
 # Existing MCP server names already wired directly into Tandem's built-in NativeHub.
@@ -314,14 +310,30 @@ def _extract_webapp_target(exec_cmd: str) -> tuple[str, str] | None:
     return parts.hostname, f"{parts.scheme}://{netloc}"
 
 
+def _builtin_webapp_map(home: Path | None = None) -> dict[str, str]:
+    mapping = dict(_WEBAPP_BUILTIN_MAP)
+    cfg = load_provider_config(home=home)
+    done_cfg = cfg.get("done")
+    if isinstance(done_cfg, dict) and isinstance(done_cfg.get("webapp_host"), str) and done_cfg["webapp_host"].strip():
+        mapping[done_cfg["webapp_host"].strip().lower()] = "done"
+    extra = cfg.get("webapp_builtin_map")
+    if isinstance(extra, dict):
+        for host, provider in extra.items():
+            if isinstance(host, str) and isinstance(provider, str) and host.strip() and provider.strip():
+                mapping[host.strip().lower()] = provider.strip()
+    return mapping
+
+
 def scan_desktop_apps(
     *,
     app_dirs: list[Path] | None = None,
     saved_flows: set[str] | None = None,
+    home: Path | None = None,
 ) -> list[DiscoveredDesktopApp]:
     """Layer 3: inspect `.desktop` launchers to split Chromium webapps from native apps."""
     dirs = app_dirs if app_dirs is not None else [Path.home() / ".local/share/applications"]
     flows = saved_flows or set()
+    builtin_map = _builtin_webapp_map(home=home)
     seen_names: set[str] = set()
     apps: list[DiscoveredDesktopApp] = []
 
@@ -341,7 +353,7 @@ def scan_desktop_apps(
             wm_class = fields.get("StartupWMClass")
             if target:
                 host, origin = target
-                covered = _WEBAPP_BUILTIN_MAP.get(host.lower())
+                covered = builtin_map.get(host.lower())
                 flow_site = _WEBAPP_FLOW_HINTS.get(host.lower())
                 if flow_site and flow_site not in flows:
                     flow_site = None
@@ -381,24 +393,37 @@ def scan_desktop_apps(
 def scan_local_tools(home: Path | None = None) -> tuple[dict[str, str | None], list[str]]:
     """Layer 4: inspect local CLIs, local APIs, and saved `browse` web-flow sites."""
     root = home or Path.home()
-    personal_tools = root / ".config/tandem"
+    cfg = load_provider_config(home=root)
+    cal_cfg = cfg.get("calendar") if isinstance(cfg.get("calendar"), dict) else {}
+    done_cfg = cfg.get("done") if isinstance(cfg.get("done"), dict) else {}
+    msg_cfg = cfg.get("messages") if isinstance(cfg.get("messages"), dict) else {}
+
+    gog_candidate = _expand_path(cal_cfg["gog_bin"], home=root) if cal_cfg.get("gog_bin") else None
+    gog_path = str(gog_candidate) if (gog_candidate and gog_candidate.is_file()) else shutil.which("gog")
+
+    done_token_candidate = (
+        _expand_path(done_cfg["token_path"], home=root)
+        if done_cfg.get("token_path")
+        else (root / ".config/tandem/done-token")
+    )
+
     probes: dict[str, str | None] = {
         "browse": shutil.which("browse")
         or (str(root / ".local/bin/browse") if (root / ".local/bin/browse").is_file() else None),
         "msgvault": shutil.which("msgvault"),
-        "gog-workspace": str(personal_tools / "gog-workspace")
-        if (personal_tools / "gog-workspace").is_file()
-        else shutil.which("gog"),
-        "done-token": str(personal_tools / ".state/done/token")
-        if (personal_tools / ".state/done/token").is_file()
-        else None,
+        "gog-workspace": gog_path,
+        "done-token": str(done_token_candidate) if done_token_candidate.is_file() else None,
         "signal-cli": shutil.which("signal-cli"),
         "signal-desktop": shutil.which("signal-desktop"),
         "spotify": shutil.which("spotify"),
         "gh": shutil.which("gh"),
         "rea": shutil.which("rea"),
     }
-    flows_dir = personal_tools / "web-flows"
+    flows_dir = (
+        _expand_path(msg_cfg["flows_dir"], home=root)
+        if msg_cfg.get("flows_dir")
+        else (root / ".config/tandem/web-flows")
+    )
     flow_sites: list[str] = []
     if flows_dir.is_dir():
         for site_dir in sorted(flows_dir.iterdir()):
@@ -531,7 +556,7 @@ async def run_scan(
         mcp_servers = scan_mcp_configs(home=home)
         os_buses = await scan_os_buses(busctl_bin=busctl_bin)
         local_tools, saved_flows = scan_local_tools(home=home)
-        desktop_apps = scan_desktop_apps(app_dirs=app_dirs, saved_flows=set(saved_flows))
+        desktop_apps = scan_desktop_apps(app_dirs=app_dirs, saved_flows=set(saved_flows), home=home)
         signal_accounts = discover_signal_accounts((home / ".local/share/signal-cli") if home is not None else None)
         connected = [
             {"name": p.name, "aliases": list(p.aliases), "summary": p.summary}

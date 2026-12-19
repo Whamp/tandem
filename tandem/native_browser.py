@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from tandem.mcp_client import PersistentMcpClient
+from tandem.native_apps import _expand_path, load_provider_config
 
 TANDEM_TAB_GROUP = "tandem"
 _FLOW_BEGIN = "<<<tandem-web-result>>>"
@@ -391,13 +392,39 @@ class MessagesProvider:
         flows_dir: Path | None = None,
         state_dir: Path | None = None,
         web_script: Path | None = None,
+        home: Path | None = None,
     ) -> None:
         self.bridge = bridge or BrowseBridge()
         self._owns_bridge = bridge is None
-        personal_tools = Path.home() / ".config/tandem"
-        self.flows_dir = flows_dir or (personal_tools / "web-flows")
-        self.state_dir = state_dir or (personal_tools / ".state")
-        self.web_script = web_script or (personal_tools / "web")
+        cfg = load_provider_config(home=home).get("messages")
+        msg_cfg = cfg if isinstance(cfg, dict) else {}
+        root = home or Path.home()
+        if flows_dir is not None:
+            self.flows_dir = flows_dir
+        elif os.environ.get("TANDEM_WEB_FLOWS_DIR"):
+            self.flows_dir = _expand_path(os.environ["TANDEM_WEB_FLOWS_DIR"], home=home)
+        elif msg_cfg.get("flows_dir"):
+            self.flows_dir = _expand_path(msg_cfg["flows_dir"], home=home)
+        else:
+            self.flows_dir = root / ".config/tandem/web-flows"
+
+        if state_dir is not None:
+            self.state_dir = state_dir
+        elif os.environ.get("TANDEM_WEB_STATE_DIR"):
+            self.state_dir = _expand_path(os.environ["TANDEM_WEB_STATE_DIR"], home=home)
+        elif msg_cfg.get("state_dir"):
+            self.state_dir = _expand_path(msg_cfg["state_dir"], home=home)
+        else:
+            self.state_dir = root / ".local/state/tandem"
+
+        if web_script is not None:
+            self.web_script = web_script
+        elif os.environ.get("TANDEM_WEB_SCRIPT"):
+            self.web_script = _expand_path(os.environ["TANDEM_WEB_SCRIPT"], home=home)
+        elif msg_cfg.get("web_script"):
+            self.web_script = _expand_path(msg_cfg["web_script"], home=home)
+        else:
+            self.web_script = root / ".config/tandem/web"
         self.conversations: dict[str, dict[str, Any]] = {}
         self.writes: set[tuple[str, str]] = set()
         self._flow_lock = asyncio.Lock()

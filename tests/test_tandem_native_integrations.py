@@ -392,8 +392,8 @@ def test_onboard_scan_sanitizes_secrets_classifies_apps_and_writes_fail_closed_m
     (apps_dir / "WhatsApp.desktop").write_text(
         "[Desktop Entry]\nName=WhatsApp\nExec=omarchy-launch-webapp https://web.whatsapp.com\n"
     )
-    (apps_dir / "Frigate.desktop").write_text(
-        "[Desktop Entry]\nName=Frigate\nExec=omarchy-launch-webapp http://192.0.2.10:5000/\n"
+    (apps_dir / "HomeNVR.desktop").write_text(
+        "[Desktop Entry]\nName=HomeNVR\nExec=omarchy-launch-webapp http://192.0.2.10:5000/\n"
     )
     (apps_dir / "GoogleMessages.desktop").write_text(
         "[Desktop Entry]\nName=Google Messages\nExec=omarchy-launch-webapp https://messages.google.com/web\n"
@@ -419,9 +419,9 @@ def test_onboard_scan_sanitizes_secrets_classifies_apps_and_writes_fail_closed_m
         exa = next(m for m in report.mcp_servers if m.name == "exa")
         assert exa.target == "https://mcp.exa.ai/mcp"
 
-        # Webapps split cleanly; WhatsApp with saved flow sorts before Frigate; Frigate keeps port/scheme.
+        # Webapps split cleanly; WhatsApp with saved flow sorts before HomeNVR; HomeNVR keeps port/scheme.
         webapp_actions = [a for a in report.plan if a.tier == "webapp_browse"]
-        assert [a.app for a in webapp_actions] == ["WhatsApp", "Frigate"]
+        assert [a.app for a in webapp_actions] == ["WhatsApp", "HomeNVR"]
         assert "Saved `browse` flow" in webapp_actions[0].next_step
         assert "http://192.0.2.10:5000" in webapp_actions[1].summary
         # Google Messages is covered by built-in `messages` so not listed as uncovered webapp.
@@ -439,6 +439,47 @@ def test_onboard_scan_sanitizes_secrets_classifies_apps_and_writes_fail_closed_m
 
         text = onboard.format_report(report)
         assert "Tandem Onboarding Scan" in text
+        await hub.close()
+
+    asyncio.run(run())
+
+
+def test_onboard_scan_respects_providers_json_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TANDEM_PROVIDERS_CONFIG", raising=False)
+    home = tmp_path / "home"
+    cfg_dir = home / ".config/tandem"
+    cfg_dir.mkdir(parents=True)
+    apps_dir = home / ".local/share/applications"
+    apps_dir.mkdir(parents=True)
+    custom_flows = home / "custom-flows/whatsapp"
+    custom_flows.mkdir(parents=True)
+    (custom_flows / "conversations.js").write_text("// list\n")
+    done_tok = home / "secrets/done-token"
+    done_tok.parent.mkdir(parents=True)
+    done_tok.write_text("tok")
+    (cfg_dir / "providers.json").write_text(
+        json.dumps(
+            {
+                "done": {"token_path": "~/secrets/done-token", "webapp_host": "tasks.example.com"},
+                "messages": {"flows_dir": "~/custom-flows"},
+            }
+        )
+    )
+    (apps_dir / "Tasks.desktop").write_text(
+        "[Desktop Entry]\nName=Tasks\nExec=omarchy-launch-webapp https://tasks.example.com/\n"
+    )
+    t3_c = t3.T3Code()
+    t3_c.binary = None
+    t3_c.bridge = None
+    t3_c.http_url = None
+    hub = NativeHub(t3_client=t3_c, providers=[])
+
+    async def run() -> None:
+        report = await onboard.run_scan(home=home, hub=hub, app_dirs=[apps_dir], busctl_bin="")
+        assert report.local_tools["done-token"] == str(done_tok)
+        assert "whatsapp" in report.saved_web_flows
+        tasks_app = next(a for a in report.desktop_apps if a.name == "Tasks")
+        assert tasks_app.covered_by == "done"
         await hub.close()
 
     asyncio.run(run())

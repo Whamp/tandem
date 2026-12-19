@@ -158,13 +158,14 @@ def test_calendar_provider_merges_and_sorts_parallel_calendars(tmp_path: Path) -
     fake_gog.chmod(0o755)
     cal = native_apps.CalendarProvider(
         gog_bin=fake_gog,
-        calendars={"family": "fam@cal", "work": "work@cal"},
+        account="user@example.com",
+        calendars={"family": "family@example.com", "work": "work@example.com"},
     )
     stop = KillSwitch()
 
     async def fake_cmd(*args: str) -> str:
         cid = args[args.index("events") + 1]
-        if cid == "fam@cal":
+        if cid == "family@example.com":
             return json.dumps(
                 {"events": [{"summary": "School pickup", "start": {"dateTime": "2026-12-18T15:00:00-08:00"}}]}
             )
@@ -216,8 +217,8 @@ def test_spotify_provider_prefers_spotify_mpris_and_controls_playback() -> None:
         calls.append(args)
         if "list" in args:
             return (
-                "org.mpris.MediaPlayer2.chromium.instance1 100 chromium will -\n"
-                "org.mpris.MediaPlayer2.spotify 200 spotify will -\n"
+                "org.mpris.MediaPlayer2.chromium.instance1 100 chromium user -\n"
+                "org.mpris.MediaPlayer2.spotify 200 spotify user -\n"
             )
         if "get-property" in args:
             if args[-1] == "PlaybackStatus":
@@ -246,3 +247,55 @@ def test_spotify_provider_prefers_spotify_mpris_and_controls_playback() -> None:
             assert any("Pause" in c and "org.mpris.MediaPlayer2.spotify" in c for c in calls)
 
     asyncio.run(run())
+
+
+def test_providers_load_local_config_and_stay_unavailable_when_unconfigured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_home = tmp_path / "empty"
+    empty_home.mkdir()
+    monkeypatch.delenv("TANDEM_PROVIDERS_CONFIG", raising=False)
+    monkeypatch.delenv("DONE_URL", raising=False)
+    monkeypatch.delenv("TANDEM_DONE_TOKEN_PATH", raising=False)
+    monkeypatch.delenv("TANDEM_GOG_BIN", raising=False)
+    monkeypatch.delenv("TANDEM_CALENDAR_ACCOUNT", raising=False)
+
+    done_unconfigured = native_apps.DoneProvider(home=empty_home)
+    cal_unconfigured = native_apps.CalendarProvider(home=empty_home)
+    assert done_unconfigured.available() is False
+    assert cal_unconfigured.available() is False
+
+    cfg_home = tmp_path / "configured"
+    cfg_dir = cfg_home / ".config/tandem"
+    cfg_dir.mkdir(parents=True)
+    tok = cfg_home / "custom/done-token"
+    tok.parent.mkdir(parents=True)
+    tok.write_text("tok")
+    gog = cfg_home / "bin/gog-custom"
+    gog.parent.mkdir(parents=True)
+    gog.write_text("#!/bin/sh\n")
+    gog.chmod(0o755)
+    (cfg_dir / "providers.json").write_text(
+        json.dumps(
+            {
+                "done": {"url": "http://127.0.0.1:4999", "token_path": "~/custom/done-token"},
+                "calendar": {
+                    "gog_bin": "~/bin/gog-custom",
+                    "account": "user@example.com",
+                    "default_calendar": "team",
+                    "calendars": {"team": "team@example.com"},
+                },
+            }
+        )
+    )
+
+    done_cfg = native_apps.DoneProvider(home=cfg_home)
+    cal_cfg = native_apps.CalendarProvider(home=cfg_home)
+    assert done_cfg.available() is True
+    assert done_cfg.base_url == "http://127.0.0.1:4999"
+    assert done_cfg.token_path == tok
+    assert cal_cfg.available() is True
+    assert cal_cfg.gog_bin == gog
+    assert cal_cfg.account == "user@example.com"
+    assert cal_cfg.default_calendar == "team"
+    assert cal_cfg.calendars == {"team": "team@example.com"}

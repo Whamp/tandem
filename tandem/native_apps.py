@@ -15,21 +15,40 @@ import shutil
 import urllib.parse
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx
 
 from tandem.mcp_client import PersistentMcpClient
 from tandem.omarchy import command
 
-DEFAULT_TZ = ZoneInfo("America/Los_Angeles")
+
+def load_provider_config(home: Path | None = None) -> dict[str, Any]:
+    """Load optional machine-local provider settings from `~/.config/tandem/providers.json`."""
+    root = home or Path.home()
+    path = Path(os.environ.get("TANDEM_PROVIDERS_CONFIG") or (root / ".config/tandem/providers.json"))
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _expand_path(value: str | Path, home: Path | None = None) -> Path:
+    text = str(value)
+    if home is not None and text == "~":
+        return home
+    if home is not None and text.startswith("~/"):
+        return home / text[2:]
+    return Path(text).expanduser()
 
 
 # ---------------------------------------------------------------------------
 # Done (Local task app at http://127.0.0.1:4777)
 # ---------------------------------------------------------------------------
 
-DONE_HELP = """Done (Local task cards at tasks.example.com). Write ONE command:
+DONE_HELP = """Done (Local task cards via local HTTP API). Write ONE command:
 native "done open"                        (inbox summary + open cards, assigns handles D1, D2...)
 native "done list for-you"                (views: for-you, agent, later, done)
 native "done list query | search words"   (search open and closed cards)
@@ -44,7 +63,7 @@ class DoneProvider:
 
     name = "done"
     aliases: tuple[str, ...] = ()
-    summary = "Local task cards (tasks.example.com)"
+    summary = "Local task cards (Done HTTP API)"
     help_text = DONE_HELP
 
     def __init__(
@@ -52,9 +71,21 @@ class DoneProvider:
         *,
         base_url: str | None = None,
         token_path: Path | None = None,
+        home: Path | None = None,
     ) -> None:
-        self.base_url = (base_url or os.environ.get("DONE_URL") or "http://127.0.0.1:4777").rstrip("/")
-        self.token_path = token_path or (Path.home() / ".config/tandem/done-token")
+        cfg = load_provider_config(home=home).get("done")
+        done_cfg = cfg if isinstance(cfg, dict) else {}
+        root = home or Path.home()
+        raw_url = base_url or os.environ.get("DONE_URL") or done_cfg.get("url") or "http://127.0.0.1:4777"
+        self.base_url = str(raw_url).rstrip("/")
+        if token_path is not None:
+            self.token_path = token_path
+        elif os.environ.get("TANDEM_DONE_TOKEN_PATH"):
+            self.token_path = _expand_path(os.environ["TANDEM_DONE_TOKEN_PATH"], home=home)
+        elif done_cfg.get("token_path"):
+            self.token_path = _expand_path(done_cfg["token_path"], home=home)
+        else:
+            self.token_path = root / ".config/tandem/done-token"
         self._http: httpx.AsyncClient | None = None
         self.cards: dict[str, dict[str, Any]] = {}
         self.writes: set[tuple[str, str, str]] = set()
@@ -217,48 +248,70 @@ class DoneProvider:
 
 
 # ---------------------------------------------------------------------------
-# Calendar (parallel Google Calendar reads via gog-workspace)
+# Calendar (parallel Google Calendar reads via gog)
 # ---------------------------------------------------------------------------
 
-CALENDAR_HELP = """Google Calendar across family, work, school, and holiday calendars. Write ONE command:
+CALENDAR_HELP = """Google Calendar schedule via `gog`. Write ONE command:
 native "calendar today"                       (all events today, with times)
-native "calendar week"                        (next 7 days across all calendars)
+native "calendar week"                        (next 7 days across all configured calendars)
 native "calendar days 2026-12-18 2026-12-25"  (custom ISO date range)
 native "calendar search dentist"              (search next 90 days by title/location)
 native "calendar add 2026-12-20 14:00 15:00 | Dentist"  (create event; requires confirmation)"""
 
-DEFAULT_CALENDARS: dict[str, str] = {
-    "family": "family@example.com",
-    "primary": "user@example.com",
-    "work": "work@example.com",
-    "school": "school@example.com",
-    "holiday": "holiday@example.com",
-    "partner-work": "partner@example.com",
-}
+DEFAULT_CALENDARS: dict[str, str] = {}
 
 
 class CalendarProvider:
-    """Reads Google Calendars concurrently through `gog-workspace`."""
+    """Reads configured Google Calendars concurrently through `gog`."""
 
     name = "calendar"
     aliases: tuple[str, ...] = ()
-    summary = "Google Calendar schedule across family, work, and school"
+    summary = "Google Calendar schedule via gog"
     help_text = CALENDAR_HELP
 
     def __init__(
         self,
         *,
         gog_bin: Path | None = None,
-        account: str = "user@example.com",
+        account: str | None = None,
         calendars: dict[str, str] | None = None,
+        default_calendar: str | None = None,
+        home: Path | None = None,
     ) -> None:
-        self.gog_bin = gog_bin or (Path.home() / ".local/bin/gog-workspace")
-        self.account = account
-        self.calendars = calendars or dict(DEFAULT_CALENDARS)
+        cfg = load_provider_config(home=home).get("calendar")
+        cal_cfg = cfg if isinstance(cfg, dict) else {}
+        if gog_bin is not None:
+            self.gog_bin: Path | None = gog_bin
+        elif os.environ.get("TANDEM_GOG_BIN"):
+            self.gog_bin = _expand_path(os.environ["TANDEM_GOG_BIN"], home=home)
+        elif cal_cfg.get("gog_bin"):
+            self.gog_bin = _expand_path(cal_cfg["gog_bin"], home=home)
+        else:
+            found_gog = shutil.which("gog")
+            self.gog_bin = Path(found_gog) if found_gog else None
+
+        if account is not None:
+            self.account = account
+        elif os.environ.get("TANDEM_CALENDAR_ACCOUNT"):
+            self.account = os.environ["TANDEM_CALENDAR_ACCOUNT"]
+        else:
+            self.account = str(cal_cfg.get("account") or "")
+
+        cfg_calendars = cal_cfg.get("calendars")
+        if calendars is not None:
+            self.calendars = dict(calendars)
+        elif isinstance(cfg_calendars, dict) and cfg_calendars:
+            self.calendars = {str(k): str(v) for k, v in cfg_calendars.items()}
+        elif self.account:
+            self.calendars = {"primary": "primary"}
+        else:
+            self.calendars = dict(DEFAULT_CALENDARS)
+
+        self.default_calendar = str(default_calendar or cal_cfg.get("default_calendar") or "primary")
         self.writes: set[tuple[str, str, str, str]] = set()
 
     def available(self) -> bool:
-        return self.gog_bin.is_file() and os.access(self.gog_bin, os.X_OK)
+        return bool(self.gog_bin and self.gog_bin.is_file() and os.access(self.gog_bin, os.X_OK) and self.calendars)
 
     def begin_request(self) -> None:
         self.writes.clear()
@@ -271,23 +324,26 @@ class CalendarProvider:
         return None
 
     async def _fetch_calendar(self, label: str, cid: str, start: dt.date, end: dt.date) -> list[dict[str, Any]]:
-        raw = await command(
-            str(self.gog_bin),
-            "--account",
-            self.account,
-            "--readonly",
-            "--no-input",
-            "calendar",
-            "events",
-            cid,
-            "--from",
-            start.isoformat(),
-            "--to",
-            (end + dt.timedelta(days=1)).isoformat(),
-            "--max",
-            "250",
-            "--json",
+        argv = [str(self.gog_bin)]
+        if self.account:
+            argv.extend(["--account", self.account])
+        argv.extend(
+            [
+                "--readonly",
+                "--no-input",
+                "calendar",
+                "events",
+                cid,
+                "--from",
+                start.isoformat(),
+                "--to",
+                (end + dt.timedelta(days=1)).isoformat(),
+                "--max",
+                "250",
+                "--json",
+            ]
         )
+        raw = await command(*argv)
         parsed = json.loads(raw)
         events: list[dict[str, Any]] = []
         for ev in parsed.get("events") or []:
@@ -324,7 +380,7 @@ class CalendarProvider:
             raise RuntimeError("Stopped")
         op, _, arg = text.removeprefix("calendar ").strip().partition(" ")
         arg = arg.strip()
-        today = dt.datetime.now(DEFAULT_TZ).date()
+        today = dt.datetime.now().astimezone().date()
 
         if op == "today":
             events = await self._fetch_range(today, today)
@@ -368,23 +424,28 @@ class CalendarProvider:
             if key in self.writes:
                 raise ValueError("Repeated calendar add")
             self.writes.add(key)
-            cid = self.calendars.get("family", self.account)
-            raw = await command(
-                str(self.gog_bin),
-                "--account",
-                self.account,
-                "--no-input",
-                "calendar",
-                "create",
-                cid,
-                "--summary",
-                title,
-                "--from",
-                start_iso,
-                "--to",
-                end_iso,
-                "--json",
+            cid = self.calendars.get(self.default_calendar) or next(
+                iter(self.calendars.values()), self.account or "primary"
             )
+            argv = [str(self.gog_bin)]
+            if self.account:
+                argv.extend(["--account", self.account])
+            argv.extend(
+                [
+                    "--no-input",
+                    "calendar",
+                    "create",
+                    cid,
+                    "--summary",
+                    title,
+                    "--from",
+                    start_iso,
+                    "--to",
+                    end_iso,
+                    "--json",
+                ]
+            )
+            raw = await command(*argv)
             created = json.loads(raw) if raw.startswith("{") else {"raw": raw}
             return {"created": True, "title": title, "start": start_iso, "end": end_iso, "event": created}
         raise ValueError("Unsupported Calendar operation")

@@ -100,6 +100,6 @@ wrong actions or false confirmations.
 
 | Decision | Recommendation |
 | --- | --- |
-| Desktop | Omarchy only. Start on `desktop`. |
+| Desktop | Omarchy only. Start on a Hyprland/Omarchy desktop. |
 | Model and hosting | Use hosted models for offline comparisons. Defer local deployment. |
-| Publishing | Stay local until publication. A GitHub fork of a public repository is public. |
+| Publishing | Published as a public repository at [Whamp/tandem](https://github.com/Whamp/tandem). |

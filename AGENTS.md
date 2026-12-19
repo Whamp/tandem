@@ -1,6 +1,7 @@
 # Tandem: instructions for agents
 
-Tandem is a private working fork of [Freefall](https://github.com/walidboulanouar/freefall).
+Tandem is a working fork of [Freefall](https://github.com/walidboulanouar/freefall)
+published at [Whamp/tandem](https://github.com/Whamp/tandem).
 It explores one idea from [localdive](https://github.com/EschatiaLabs/localdive).
 A small model picks on-screen controls from a list and reports how sure it is.
 
@@ -14,7 +15,7 @@ Keyboard execution is a separate [Omarchy issue](tandem/MILESTONE-0.md).
 ## Rules for the fork
 
 - The base is upstream commit `4ddb9ab` (after v0.2.0). The `upstream` remote is
-  fetch-only. There is no `origin`: nothing is published until ready.
+  fetch-only (`walidboulanouar/freefall`). `origin` points to `Whamp/tandem`.
 - Keep the difference from upstream small. Put new code in new files. Hook into
   `src/freefall/brain/loop.py` in as few places as possible, because upstream
   changes that file often. Do not rename the `freefall` package.
