@@ -971,6 +971,42 @@ def test_continuous_loop_repeat_guard_stops_stuck_loop() -> None:
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("transport", ["codex", "pi"])
+def test_terra_first_run_without_vault_needs_a_wake_phrase_then_accepts_followups(
+    monkeypatch, tmp_path, transport
+) -> None:
+    from argparse import Namespace
+
+    monkeypatch.setenv("PATH", str(tmp_path))
+    planner = ScriptedLoopPlanner([['done "Calendar"'], ['done "Week"']])
+    provider = voice.PersistentTerraSession if transport == "codex" else voice.PiRpcPlanner
+
+    async def events(*args, **kwargs):
+        yield speech.SpeechEvent("final", "Here's Tandem running on Omarchy.", 0, 1)
+        yield speech.SpeechEvent("final", "What's on screen?", 0, 2)
+        assert not planner.calls
+        yield speech.SpeechEvent("final", "Hey, Tandem, what's on screen?", 0, 3)
+        yield speech.SpeechEvent("final", "Which view?", 0, 4)
+
+    async def listen(session, wav):
+        await session.listen_continuous(None, None, voiced=any, replay=True)
+
+    with (
+        patch.object(provider, "warm", planner.warm),
+        patch.object(provider, "stream_turn", planner.stream_turn),
+        patch.object(voice, "speech_events", events),
+        patch.object(voice, "listen_with_parakeet", listen),
+        patch.object(screen, "active_window", return_value=WINDOW),
+        patch.object(screen, "screenshot", return_value=make_jpeg()),
+        patch.object(screen, "accessible", return_value=[]),
+        patch.object(perception, "command", return_value="[]"),
+    ):
+        args = Namespace(planner="terra", terra_transport=transport, live=False, notify=False, wav=None)
+        asyncio.run(voice.run_voice(args))
+    assert len(planner.calls) == 2
+    assert "Which view?" in planner.calls[-1]["text"]
+
+
 def test_voice_session_continuous_bridges_local_nav_to_warm_planner() -> None:
     async def run() -> None:
         voiced_chunk = b"\x00\x20" * (speech.CHUNK_BYTES // 2)

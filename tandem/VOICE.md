@@ -1,9 +1,14 @@
 # Freefall voice control on Omarchy
 
-Press **Super + Alt + V** once on desktop and wait for **Tandem | Listening** at the top of the screen.
-Speak without holding a key or saying a wake word. Pause between requests.
-Press the same shortcut again or say **“Stop listening”**. The listener stays
-off across login. Handy's dictation shortcuts still work separately.
+Use the [quick start](../README.md#quick-start) for the first run.
+In the checkout, run `scripts/tandem on --planner terra --terra-transport codex --live --ask-drive`
+and wait for **Tandem | Listening**. On a fresh install, say “Hey Tandem”
+at the start of a planner request. For the next 30 seconds you can follow
+up without repeating the name. Pause between requests.
+
+Say **“Stop listening”** or run **`scripts/tandem off`**. Super + Alt + V
+is a personal shortcut on the development desktop. It works only if you
+bind it yourself. Handy's dictation shortcuts still work separately.
 The indicator appears even in Do Not Disturb. It changes from “Starting”
 to “Listening” on the first audio frame, then shows “Hearing speech” and
 the outcome. It disappears when listening ends.
@@ -21,20 +26,19 @@ Try these commands.
 
 ## What runs when listening
 
-The desktop shortcut enables live actions. On the first activation, a
-dialog asks for keyboard and pointer control (Freefall Drive mode). Allow
+With `--live --ask-drive` and a planner, a dialog asks for keyboard and pointer control (Freefall Drive mode). Allow
 remembers the choice in `$XDG_RUNTIME_DIR/tandem/drive-consent` until logout.
 Cancel uses Background mode for this activation. This still allows app
 switches and accessible control actions. Stop listening and remove that
 file to revoke Drive access sooner. Freefall separately asks for confirmation
 when an individual command needs it. Cancel is the default.
 
-Named app and workspace switches still run locally through Freefall's gate
-and executor. For other speech, the [Omarchy client](desktop.py) uses
-Freefall's SessionBrain, instant commands, streaming planner, safety gate,
-executor, stop handling and result checks. It captures the focused window
-with grim and reads its visible controls through Cua Driver while a task is
-active. It refreshes after each action. It checks focus before posting input.
+Named app and workspace switches run locally through Freefall's gate
+and executor, even without a wake phrase. For other requests the
+[continuous loop](CONTINUOUS.md) uses a persistent planner, the same
+gate, stop control and a fresh view of the desktop. It captures the
+focused window with the Wayland daemon or grim and requests accessibility
+controls from Cua Driver. It checks focus before posting input.
 Drive supports typing, shortcuts, clicks, pointer moves, scrolling, drags and held keys or buttons.
 For an accessible menu item in Drive, Tandem rechecks its name, position and
 availability and clicks its center once. This handles menus that expose a
@@ -42,40 +46,27 @@ selection action that Cua Driver cannot activate directly.
 Tandem releases held inputs when a request ends or you take over.
 Background does not post keys or pixel clicks.
 
-[The decision model](decisions.py) is Jev 1.16 on OpenRouter. It checks
-whether speech is addressed to the assistant, whether a plan is stale and
-whether the screen shows completion. The listening check sees the prior
-request to recognize short follow-ups. Result checks include the window
-title before and after the request so Jev can compare dates and views.
-In live mode the speech check also
-asks if one control press or a T3 lookup can answer the entire request.
-Jev can choose a control for a direct request like “Click the highlighter”
-or a planner's `point` instruction from the fresh Freefall table
-(up to 150 entries) or decline. No word overlap is required. A choice
-below 0.95 goes back to the planner. A direct press also needs at least
-0.95 confidence that the user requested one press. Freefall applies its
-normal gate and confirmations. After a direct press, Tandem checks the
-new screen and accessible values. Unchanged pixels or a completion score
-below 0.95 leave the outcome unverified. It never retries that press.
-These thresholds are provisional.
+On hosts with `agent-vault-run`, Tandem can use [Jev](decisions.py) on
+OpenRouter to decide whether speech without a wake phrase is addressed
+to it after an idle period. Without that launcher, continuous Terra and
+Pi ignore those requests locally and show a reminder. Saying “Hey Tandem”
+or making a local navigation request starts the conversation. During
+active work and for 30 seconds afterward the planner can receive speech,
+including unrelated conversation.
 
-When listening live, Tandem starts a local accessibility lookup during
-transcription if idle and outside a T3 follow-up. It can share that read
-only while it is still in progress and the window matches. A queued
-follow-up waits for new state. Background talk does not trigger screenshot
-capture through this path. Parakeet uses one CPU decoder thread with a
-GPU encoder and up to four threads on CPU-only machines.
+The older `--legacy-loop` uses Jev for additional control selection and
+result checks. It requires the decision service even on the first request.
 
 Audio stays local. Anyone within earshot can issue a command while the
-microphone is on. Unmatched speech goes to Jev, including ambient speech.
+microphone is on. When enabled, Jev can receive ambient speech as text.
 Terra receives the focused window image, controls, window titles, app names,
 previous request and current request. DeepSeek gets text by default. That
 can include text read locally from the focused window when accessible
 controls are missing. With `--vision`, the selected DeepSeek provider
 also receives the current eligible screenshot on every planning turn,
 even if unchanged. A fresh session can include up to three earlier
-screenshots. Planners can receive visible Omarchy menu labels. Jev can
-receive focused window images and control labels in both modes. Screenshots
+screenshots. Planners can receive visible Omarchy menu labels. The legacy loop can
+send focused window images and control labels to Jev. Screenshots
 can contain private information. They capture the visible desktop rectangle,
 including overlapping windows. Neither app isolation nor speaker identification
 is provided. One follow-up can wait. Stop interrupts pending work and cannot
@@ -83,7 +74,8 @@ undo an action already sent.
 
 ## T3 Code
 
-Turn on listening with **Super + Alt + V**. Try a request and a follow-up.
+With listening on, try a request and a follow-up. After an idle period,
+prefix the first line with “Hey Tandem”.
 
 - “In T3 Code, how many threads are running in the Tandem project?”
 - “Check the latest thread in the Tandem project.”
@@ -221,9 +213,9 @@ Use the project Python 3.12 environment, Handy's cached Parakeet Unified
 English 0.6B Q8 model, `parec` on PipeWire, `hyprctl`, Cua Driver (`cua-driver`), and Quickshell (`qs`).
 Handy supplies its speech detector at
 `/usr/lib/Handy/resources/models/silero-vad-v6.2-F32.gguf`.
-The desktop command is a link to [scripts/tandem](../scripts/tandem).
-It starts a transient systemd user service. The Hyprland binding runs
-`tandem toggle --live --planner terra --ask-drive`. Without `--live` the command previews its plan.
+[scripts/tandem](../scripts/tandem) starts a transient systemd user service.
+To add a Hyprland shortcut, bind the absolute path to that script with
+`toggle --live --planner terra --ask-drive`. Without `--live` the command previews its plan.
 
 ```sh
 uv pip install --python .venv/bin/python -e '.[dev,tandem-voice]'
@@ -237,13 +229,16 @@ TANDEM_TRACE_BUCKET='' .venv/bin/python -m tandem.voice --wav example-16khz.wav
 WAV replay uses 16-bit PCM, detects each pause, and waits for each request
 to finish before processing the next one. With the microphone, capture
 continues during planning and verification. Use “stop listening” or the toggle
-to interrupt. Tandem waits for 416 ms without detected speech. Pauses can split one
+to interrupt. The continuous loop waits for 352 ms of silence by default. The legacy loop waits for 416 ms. Pauses can split one
 request, and noise can delay it. The session loads the same GGUF file as
 Handy once via transcribe.cpp. It never pastes via the clipboard.
 
 Use `scripts/tandem on --planner go` for DeepSeek on OpenCode Go via
-Agent Vault, or `scripts/tandem on --planner terra` for Terra through Pi on the OpenAI
-subscription. Use `--terra-transport codex` for Codex app-server. The legacy loop still uses Codex. Both use low effort. Both need Agent Vault for Jev.
+Agent Vault, or `scripts/tandem on --planner terra` for Terra through Pi on the
+OpenAI subscription. Add `--terra-transport codex` for the Codex app-server.
+Both use low effort. Go and Fireworks require Agent Vault. Continuous Terra
+can start without it on either transport. The legacy Terra loop uses Codex
+and requires Agent Vault for Jev.
 The command line defaults to dry run and local matching only. Add
 `--live` explicitly to act and `--ask-drive` to offer keyboard and pointer
 access. Drive uses Zenity for approval, wtype for typing and most keys,

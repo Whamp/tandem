@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 import sys
 from dataclasses import asdict, replace
 from time import perf_counter
@@ -25,6 +26,11 @@ class DecisionService:
         self.prefix = [] if proxied else ["agent-vault-run"]
         self.process: asyncio.subprocess.Process | None = None
         self.lock = asyncio.Lock()
+
+    @property
+    def can_launch(self) -> bool:
+        """An already proxied planner needs no separate Agent Vault launcher."""
+        return not self.prefix or shutil.which(self.prefix[0]) is not None
 
     async def close(self):
         if self.process:

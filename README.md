@@ -41,55 +41,81 @@ each time Tandem says it is done.
 
 ## Quick Start
 
-### 1. Install and run offline tests
+### 1. Install on Omarchy
+
+Start in a Hyprland session with Git, uv, PipeWire, `parec` and Quickshell
+(`qs`). In Handy, download **Parakeet Unified English 0.6B Q8**. Tandem
+uses that model and Handy's Silero speech detector locally. For typed
+input and pointer control, check that `grim`, `wtype`, `ydotool` and
+`zenity` are on your path and that `ydotoold` is running. Cua Driver
+(`cua-driver`) adds accessibility labels.
 
 ```sh
+git clone https://github.com/Whamp/tandem.git
+cd tandem
 uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/python -m pytest -p no:cacheprovider tests/test_tandem_*.py
-```
-
-For local voice support (Parakeet STT via `transcribe-cpp` and `evdev`):
-
-```sh
 uv pip install --python .venv/bin/python -e ".[dev,tandem-voice]"
+.venv/bin/python -m pytest -p no:cacheprovider tests/test_tandem_voice.py
 ```
 
-### 2. Build the persistent Wayland capture daemon (optional, Hyprland/Wayland)
+### 2. Try a local dry run
+
+Run `scripts/tandem on`, wait for **Listening**, then say “Open my
+browser.” The indicator should show **Would open Browser**. Say “Stop
+listening” and check that the indicator disappears. The command starts
+a microphone listener for the current user. It installs no shortcut or
+login service.
 
 ```sh
-cargo build --release --manifest-path tandem/capture_daemon/Cargo.toml
-```
-
-### 3. Discover apps and calibrate audio
-
-```sh
-scripts/tandem onboard --scan
-scripts/tandem onboard --write-manifest
-scripts/tandem calibrate
-```
-
-`onboard --scan` is read-only and strips env vars, headers, tokens, and URL query strings. Generated manifest entries default to `"enabled": false` until reviewed.
-
-### 4. Run Tandem
-
-```sh
-# Terra uses Pi RPC with low thinking. Sign in with pi auth login openai first.
-scripts/tandem on --planner terra
-# Alternatively, use Fireworks Nexus with low reasoning effort in dry run.
-scripts/tandem on --planner fireworks
-# Share eligible screenshots with OpenCode Go Flash Fast in dry run.
-scripts/tandem on --planner go --go-fast --vision
-
-# Live mode with confirmation-gated keyboard/pointer Drive consent
-scripts/tandem on --live --planner terra --ask-drive
-
-# Check status or stop
 scripts/tandem status
+# If still active, stop it before changing modes.
 scripts/tandem off
 ```
 
-Pass `TANDEM_TRACE_BUCKET=''` when running `python -m tandem.voice` for private local runs without trace uploads.
+If the indicator never appears, read the startup error with
+`journalctl --user -u tandem-voice.service -n 30`. If speech is clipped,
+try `scripts/tandem calibrate` with the listener off.
+
+### 3. Try a conversation with Codex
+
+For this example, use a signed-in Codex CLI with access to Terra. Check with
+`codex login status`. On a fresh install you can use the continuous
+Terra planner without Agent Vault or an OpenRouter key. Start on a
+nonprivate desktop. The planner can receive transcripts, focused window
+images, controls and open window titles, including in planner dry runs.
+
+```sh
+scripts/tandem on --planner terra --terra-transport codex --live --ask-drive
+```
+
+Allow keyboard and pointer control for this login if you want to try
+typing. Wait for **Listening**. Say each line after the last result.
+
+1. “Tandem, open Calculator and work out seventeen times twenty-three.”
+2. “Actually, make that twenty-seven times twenty-three.”
+3. “Stop listening.”
+
+Look for **391**, then **621**. After 30 seconds of inactivity, start the
+next planner request with “Tandem” or “Hey Tandem” again. Local app and workspace
+commands still work without a wake phrase. Omit `--live` for a preview.
+The default Terra transport is Pi RPC. If you prefer it, sign in with
+`pi auth login openai` and omit `--terra-transport codex`. Go and Fireworks
+require Agent Vault. Use `--planner fireworks` or `--planner go --go-fast
+--vision` to try those providers in a dry run. See [voice mode](tandem/VOICE.md)
+for other planners, data sharing and optional keybindings.
+
+### 4. Optional capture and app discovery
+
+The Rust capture daemon replaces repeated grim calls when available.
+Both app discovery and saving a manifest are optional.
+
+```sh
+cargo build --release --manifest-path tandem/capture_daemon/Cargo.toml
+scripts/tandem onboard --scan
+scripts/tandem onboard --write-manifest
+```
+
+`onboard --scan` is read-only and strips env vars, headers, tokens, and URL query strings. Generated manifest entries default to `"enabled": false` until reviewed.
 
 ### 5. Optional local provider config (`~/.config/tandem/providers.json`)
 

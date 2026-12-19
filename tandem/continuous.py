@@ -44,7 +44,7 @@ from tandem.perception import EarlierScreens, ScreenWatcher, pixel_patch_changed
 from tandem.stream_planner import LoopPlanner, TurnMetrics
 from tandem.usage import task_usage
 
-WAKE_RE = re.compile(r"\b(?:hey|okay|ok)?\s*tandem\b", re.I)
+WAKE_RE = re.compile(r"(?:(?:hey|okay|ok)[\s,.!?:-]+)?tandem\b", re.I)
 DEFAULT_WARM_WINDOW_S = 30.0
 DEFAULT_MAX_TICKS = 10
 DEFAULT_MAX_REPEATS = 3
@@ -96,7 +96,7 @@ How to work:
 
 def has_wake_phrase(transcript: str) -> bool:
     """Return True when the user explicitly addressed Tandem by name."""
-    return bool(WAKE_RE.search(transcript))
+    return bool(WAKE_RE.match(transcript.lstrip()))
 
 
 def build_system_prompt(
@@ -388,11 +388,11 @@ class ContinuousLoop:
                 await self._active_task
 
     async def _check_cold_addressed(self, transcript: str, record: dict[str, Any], *, was_warm: bool) -> bool:
-        """When cold-idle without a wake phrase, filter ambient room chatter via fast Jev."""
+        """Without Jev, require the wake phrase before starting a planner conversation."""
         if not self.require_addressed_when_cold or was_warm or has_wake_phrase(transcript):
             return True
         if self.service is None:
-            return True
+            return False
         decider = DesktopDecider(record, self.service)
         question = addressed_to_agent()
         if self._last_user_request:
@@ -650,7 +650,7 @@ class ContinuousLoop:
             addressed = await self._check_cold_addressed(transcript, record, was_warm=was_warm)
             if not addressed:
                 record["outcome"] = "ignored"
-                self.status("Listening")
+                self.status("Listening" if self.service else "Start with “Hey Tandem”")
                 return
 
             if self.on_addressed:

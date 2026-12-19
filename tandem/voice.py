@@ -145,7 +145,9 @@ class VoiceSession:
         self.loop_planner = loop_planner
         self.status = status
         self.names = app_names()
-        self.service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast", FIREWORKS))
+        service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast", FIREWORKS))
+        # The continuous loop can use a local wake phrase. Legacy planning requires Jev.
+        self.service = service if loop_planner is None or service.can_launch else None
         self.drive = False
         self.previous = ""
         self.queue_ms = 0
@@ -184,7 +186,7 @@ class VoiceSession:
             actions = navigation_plan(text, self.names)
             request = REQUEST.fullmatch(text)
             ambiguous_email = request and request[1] in {"email", "e mail", "my email", "my e mail"} and not actions
-            if not actions and self.planner and not ambiguous_email:
+            if not actions and self.planner and not ambiguous_email and self.service is not None:
                 record.update(planner=self.planner, effort="low")
                 message = await assist(
                     record,
@@ -521,10 +523,15 @@ async def run_voice(args: argparse.Namespace) -> None:
 
         if args.live and args.ask_drive and planner:
             consent = Path(os.environ["XDG_RUNTIME_DIR"]) / "tandem/drive-consent"
+            disclosure = (
+                "Start with “Hey Tandem”. Speech during a task and for 30 seconds afterward can go to the planner. "
+                if session.service is None
+                else "Speech text can go to Jev on OpenRouter. The legacy loop can also send images and controls to Jev. "
+            )
             session.drive = consent.exists() or await ask_user(
                 "Allow Tandem to control the keyboard and mouse while listening until logout? "
-                "While listening, speech text goes to Jev on OpenRouter. For requests, the focused window image and controls can go to Jev and the planner. "
-                "Super + Alt + V stops listening. Cancel keeps background controls only."
+                f"{disclosure}The planner can receive requests, window titles, controls and focused window images. "
+                "Say “Stop listening” or run scripts/tandem off to stop. Cancel keeps background controls only."
             )
             if session.drive:
                 consent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -533,14 +540,15 @@ async def run_voice(args: argparse.Namespace) -> None:
         warm_target = loop_planner or terra
         warm = asyncio.create_task(warm_target.warm()) if warm_target else None
         try:
-            if planner:
+            if planner and session.service is not None:
                 await session.service.start()
             if args.notify and not args.wav and trace_bucket():
                 session.teacher = Teacher(status)
             await listen_with_parakeet(session, args.wav)
         finally:
             print("Listening off", flush=True)
-            await session.service.close()
+            if session.service is not None:
+                await session.service.close()
             if isinstance(loop_planner, PiRpcPlanner):
                 await loop_planner.close()
             if warm:

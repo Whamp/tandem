@@ -15,11 +15,10 @@ fragmented turn-based router and per-request cold planner sessions.
    screenshots are withheld from the model.
 
 2. **Streaming local speech ([speech.py](speech.py)):**
-   `speech_events` pairs Handy's Silero VAD with Parakeet's native GPU buffered
-   streaming (`ParakeetBufferedStreamOptions(chunk_ms=160, right_ms=80)`).
-   Audio is fed every 320 ms during speech so stop commands fire mid-utterance
-   without waiting for silence, end-of-speech pause drops to 288 ms (9 frames),
-   and finalization decodes only the trailing tail (~70 ms).
+   Silero detects speech locally. During microphone input, partial
+   Parakeet checks look for a stop command. Ordinary requests wait for
+   the final transcript after a pause (352 ms by default). The planner
+   can then execute commands while the rest of its reply is streaming.
 
 3. **Persistent, prompt-cached line-streaming planner ([stream_planner.py](stream_planner.py)):**
    Terra runs through Pi RPC at low thinking by default. The process keeps
@@ -70,8 +69,11 @@ independent checks of the result.
 - After an interaction (including fast local app/workspace switches), a 30 s
   warm window routes follow-ups directly to the cached Terra thread, which
   replies `noop` for unrelated chatter.
-- When cold-idle without a wake word (`"Hey Tandem..."`), a fast Jev check
-  filters ambient room speech before waking Terra or sending a screenshot.
+- When cold-idle without a wake word (`"Hey Tandem..."`), Jev checks
+  whether the speech is addressed to Tandem if the Agent Vault launcher
+  is available. Without that launcher, continuous Terra and Pi ignore
+  such speech locally. A local navigation request also starts the 30 s
+  follow-up window.
 
 ## Fallback
 
