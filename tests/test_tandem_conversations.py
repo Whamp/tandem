@@ -14,7 +14,7 @@ from freefall.types import Frame
 from tandem.continuous import build_system_prompt
 from tandem.eval.vm import conversation_display, conversation_guest, conversations
 from tandem.eval.vm.conversation_display import Screen
-from tandem.eval.vm.conversation_score import read_events, score_request
+from tandem.eval.vm.conversation_score import input_pairs, read_events, score_request, score_workflow
 from tandem.eval.vm.workflows import WORKFLOW_BY_NAME, Request
 from tandem.stream_planner import StatelessStreamPlanner
 
@@ -209,6 +209,74 @@ def test_dialog_requires_the_actual_label_even_if_the_window_title_matches() -> 
     ):
         assert conversation_display.read_screen(image, state) == Screen("zenity", "Saturn")
         assert conversation_display.read_screen(image, state) == conversation_display.UNKNOWN
+
+
+def test_replay_uses_original_planner_bounds_and_element_availability() -> None:
+    lines = ["click 800 500", "press #2", "click #1", "point 19 24", "finish OK"]
+    events = []
+    for line in lines:
+        events.append(dict(event="plan", reply=dict(line=line)))
+        events.append(dict(event="before", line=line, frame_size=[420, 252], controls=[[1, True], [2, False]]))
+    steps = [dict(line="press #1"), dict(line="point 19 24")]
+    trace = dict(ticks=[dict(lines=lines)], steps=steps, outcome="done")
+    pairs = input_pairs(events, trace)
+    assert [event["line"] for event, _ in pairs] == ["click #1", "point 19 24"]
+    steps.pop()
+    with pytest.raises(ValueError):
+        input_pairs(events, trace)
+
+
+@pytest.mark.parametrize("line", ["press esc", "hotkey enter", "click 268 180"])
+def test_popup_recovery_accepts_dismissal_and_completion_aliases(line: str) -> None:
+    request = WORKFLOW_BY_NAME["popup"].requests[1]
+    popup = Screen("popup")
+    events = checkpoints(
+        request,
+        [('type "Summit"', popup), (line, popup), ('write "Summit"', Screen("omawrite"))],
+        Screen("omawrite", "Summit"),
+    )
+    events[1]["intervention"] = "popup"
+    for event in (events[1], events[4]):
+        event["state"].update({"class": "zenity", "size": [536, 226]})
+    trace = events[-1]["trace"]
+    trace["steps"][0].update(posted=False, error="Focus changed", window="omawrite")
+    trace["steps"][1]["window"] = "zenity"
+    events[-4]["reply"]["line"] = events[-3]["line"] = trace["ticks"][-1]["lines"][0] = '- finish "OK"'
+    assert score_request(events, request, "omawrite", "go", True)["passed"]
+
+
+def test_ignored_first_request_reports_a_failed_workflow_without_aborting_the_study(tmp_path: Path) -> None:
+    workflow = WORKFLOW_BY_NAME["note"]
+    origin = Screen("tandem-one")
+    (tmp_path / "start.json").write_text("{}")
+    Image.new("RGB", (32, 32)).save(tmp_path / "start.png")
+    turns = []
+    for request in workflow.requests:
+        events = checkpoints(request, [], origin)
+        events[0]["reply"]["line"] = events[1]["line"] = "noop"
+        events[-1]["trace"].update(warm=False, outcome="ignored", ticks=[dict(lines=["noop"])])
+        turns.append(events)
+    with (
+        patch("tandem.eval.vm.conversation_score.read_screen", return_value=origin),
+        patch("tandem.eval.vm.conversation_score.read_events", side_effect=turns),
+    ):
+        result = score_workflow(tmp_path, workflow, "go", True)
+    assert not result["passed"] and len(result["requests"]) == 2 and "ignored" in result["reason"]
+
+
+def test_empty_workspace_is_not_a_recognized_screen() -> None:
+    state = {"menu": False, "class": None, "at": None, "size": None, "title": None}
+    assert conversation_display.read_screen(Image.new("RGB", (400, 300)), state) == conversation_display.UNKNOWN
+
+
+def test_editing_confirmations_are_scoped_to_guest_editors() -> None:
+    with patch.object(conversation_guest, "require_guest"), patch.object(conversation_guest, "foreground") as active:
+        active.return_value = {"class": "zenity", "menu": False, "title": "Tandem notes"}
+        for key in ("hotkey control+a", "press backspace", "press delete"):
+            assert asyncio.run(conversation_guest.confirm_fixture(key))
+        assert not asyncio.run(conversation_guest.confirm_fixture("press enter"))
+        active.return_value = {"class": "tandem-one", "menu": False}
+        assert not asyncio.run(conversation_guest.confirm_fixture("press delete"))
 
 
 def test_real_provider_requires_live_mode_even_with_no_vm(monkeypatch: pytest.MonkeyPatch) -> None:

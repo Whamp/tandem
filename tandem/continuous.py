@@ -36,7 +36,7 @@ from tandem import screen, t3
 from tandem.desktop_text import desktop_text
 from tandem.native_hub import NativeHub
 from tandem.decisions import DecisionService, DesktopDecider
-from tandem.inputs import HeldInputs, execute_input
+from tandem.inputs import HeldInputs, changes_focus, execute_input, records_action
 from tandem.omarchy import Confirmation, ask_user
 from tandem.perception import EarlierScreens, ScreenWatcher, pixel_patch_changed
 from tandem.stream_planner import LoopPlanner
@@ -48,7 +48,6 @@ DEFAULT_MAX_REPEATS = 3
 DEFAULT_WAIT_CAP_S = 2.0
 POST_INPUT_CHANGE_TIMEOUT_S = 0.45
 POST_OPEN_CHANGE_TIMEOUT_S = 2.5
-FOCUS_SHORTCUTS = {"press escape", "press ctrl+l", "press super+escape", "press super+space", "press alt+tab"}
 
 POINTER_COMMANDS = """Coordinates X Y are pixels in the attached screenshot, origin top-left.
 click X Y [left|right|middle] [xN]
@@ -157,6 +156,7 @@ class _ExecutionReceipt:
     detail: str = ""
     mutated: bool = False
     opened: bool = False
+    typed: bool = False
     blocked: bool = False
 
 
@@ -518,7 +518,7 @@ class ContinuousLoop:
             if ms > 0:
                 await asyncio.sleep(ms / 1000.0)
             return _ExecutionReceipt(raw_line, True, f"waited {ms}ms"), None, False
-        if cmd.verb in {"inspect", "task", "note", "mark", "highlight", "el_point"}:
+        if not records_action(cmd):
             return _ExecutionReceipt(raw_line, True, "ignored"), None, False
 
         if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
@@ -605,9 +605,10 @@ class ContinuousLoop:
                     "ok",
                     mutated=cmd.verb in MUTATING,
                     opened=cmd.verb == "open",
+                    typed=cmd.verb in {"type", "el_type"},
                 ),
                 None,
-                False,
+                changes_focus(cmd),
             )
         except (RuntimeError, ValueError, OSError, KeyError, ExceptionGroup) as exc:
             step["error"] = str(exc)
@@ -668,6 +669,9 @@ class ContinuousLoop:
                     record["outcome"] = "interrupted" if not self.stop.stopped else "stopped"
                     return
 
+                # An empty table before the first accessibility result isn't
+                # evidence that a text planner may read this window yet.
+                can_read = self.planner.supports_images or await self.watcher.ready_for_text()
                 view = self.watcher.latest() or view
                 if tick == 1 and (not was_warm or not self._origin_address):
                     self._origin_address = str(view.window.get("address", "")) if view else ""
@@ -677,7 +681,12 @@ class ContinuousLoop:
                     earlier = self._earlier.observe(view.frame, str(view.window.get("class", "")))
                     if fresh_thread and earlier:
                         earlier_frames = tuple(item.frame for item in earlier)
-                observation = await desktop_text(view, text_only=not self.planner.supports_images) if view else ""
+                observation = (
+                    await desktop_text(view, text_only=not self.planner.supports_images) if view and can_read else ""
+                )
+                if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
+                    record["outcome"] = "stopped" if self.stop.stopped else "interrupted"
+                    return
                 prompt = self._format_tick_prompt(
                     speech=current_speech,
                     interrupted=self._interrupted and tick == 1,
@@ -693,6 +702,7 @@ class ContinuousLoop:
                 tick_lines: list[str] = []
                 tick_mutated = False
                 tick_opened = False
+                reobserved = False
                 tick_had_native = False
                 tick_said = ""
                 terminal_msg: str | None = None
@@ -739,11 +749,8 @@ class ContinuousLoop:
                             terminal_msg = term
                         # A streamed suffix can still refer to the old field, menu or window.
                         # Re-observe before allowing input in the new one.
-                        if stop_turn or (
-                            self.live
-                            and receipt.mutated
-                            and (receipt.opened or receipt.line.lower() in FOCUS_SHORTCUTS)
-                        ):
+                        if stop_turn:
+                            reobserved = receipt.ok and receipt.mutated
                             await self.planner.interrupt()
                             break
 
@@ -757,6 +764,7 @@ class ContinuousLoop:
                     {
                         "tick": tick,
                         "lines": tick_lines,
+                        "reobserved": reobserved,
                         "first_token_ms": metrics.first_token_ms,
                         "first_line_ms": metrics.first_line_ms,
                         "turn_ms": metrics.turn_ms,
@@ -819,7 +827,7 @@ class ContinuousLoop:
                         view = new_view
                     # wtype can span several repaints. The first changed frame may contain
                     # only the first few characters, even after the command has returned.
-                    if any(r.mutated and r.line.startswith("type ") for r in receipts):
+                    if any(r.typed for r in receipts):
                         with suppress(RuntimeError, OSError, ValueError):
                             for _ in range(3):
                                 await asyncio.sleep(0.05)

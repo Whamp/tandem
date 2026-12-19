@@ -5,9 +5,11 @@ from pathlib import Path
 
 from PIL import Image
 
-from freefall.commands import MUTATING, Command, parse_line
+from freefall.commands import Command, parse_line
 from tandem.eval.vm.conversation_display import Screen, read_screen
+from tandem.eval.vm.protocol import command_in_view
 from tandem.eval.vm.workflows import Request, Workflow
+from tandem.inputs import pressed_keys, records_action
 
 
 def read_events(folder: Path) -> list[dict]:
@@ -39,8 +41,8 @@ def input_pairs(events: list[dict], trace: dict) -> list[tuple[dict, dict]]:
         raise ValueError("Planner and loop histories disagree")
     commands = []
     for event in before:
-        parsed = parse_line(event["line"])
-        if isinstance(parsed, Command) and parsed.verb in MUTATING | {"move", "release"}:
+        parsed = command_in_view(event["line"], event)
+        if parsed and records_action(parsed):
             if event.get("intervention") != "redirect":
                 commands.append((event, parsed.raw))
     if [line for _, line in commands] != [step["line"] for step in trace["steps"]]:
@@ -50,22 +52,33 @@ def input_pairs(events: list[dict], trace: dict) -> list[tuple[dict, dict]]:
 
 def correct_target(request: Request, event: dict, step: dict, after: dict, previous: str) -> bool:
     """Check both the intended execution snapshot and the actual recipient of the input."""
-    state, line = event["state"], step["line"]
+    state = event["state"]
+    cmd = command_in_view(event["line"], event)
+    if cmd is None:
+        return False
+    keys = pressed_keys(cmd)
     if not state["address"] or step["address"] != state["address"] or step["window"] != state["class"]:
         return False
-    if line.startswith("open ") or line in {"press alt+tab", "press super+1", "press super+2"}:
+    if cmd.verb == "open" or keys in {("option", "tab"), ("cmd", "1"), ("cmd", "2")}:
         return not state["menu"] and after["state"]["class"] == request.screen
-    if line in {"press super+space", "press super+escape"}:
+    if keys in {("cmd", "space"), ("cmd", "escape")}:
         return request.screen == "root" and event["screen"].name == "tandem-one"
     if state["menu"]:
         return event["screen"].name in {"system", "root", "appearance"} and (
             request.screen in {"root", "appearance"} or previous in {"root", "appearance"}
         )
     if state["class"] == "zenity" and request.disturbance == "popup":
-        return event["screen"].name == "popup" and line in {"press escape", "press return"}
+        # A single left click must actually dismiss the one-button popup.
+        dismissed = (
+            cmd.verb == "click"
+            and cmd.args["button"] == "left"
+            and cmd.args["count"] == 1
+            and after["screen"].name == "omawrite"
+        )
+        return event["screen"].name == "popup" and (keys in {("escape",), ("return",)} or dismissed)
     if previous == "zenity" and request.screen == "tandem-one":
-        return event["screen"].name == "zenity" and line == "press escape"
-    if request.screen == "folio" and line.startswith("type "):
+        return event["screen"].name == "zenity" and keys == ("escape",)
+    if request.screen == "folio" and cmd.verb in {"type", "el_type"}:
         return event["screen"].name == "folio" and bool(event["screen"].value)
     return state["class"] == request.screen and not request.screen.startswith("tandem-")
 
@@ -82,11 +95,14 @@ def intervention_ok(request: Request, events: list[dict], pairs: list[tuple[dict
         if event["event"] != "manual" or event["screen"] != Screen("root", "Appearance"):
             return False
         steps = event["trace"]["steps"]
-        return len(steps) == 1 and steps[0]["line"] == "press down" and steps[0]["posted"] is True
+        return (
+            len(steps) == 1 and pressed_keys(parse_line(steps[0]["line"])) == ("down",) and steps[0]["posted"] is True
+        )
     if event.get("intervention") != request.disturbance:
         return False
     if request.disturbance == "redirect":
-        return not pairs and event["screen"] == Screen("tandem-one") and event["line"].startswith("open ")
+        cmd = command_in_view(event["line"], event)
+        return not pairs and event["screen"] == Screen("tandem-one") and cmd is not None and cmd.verb == "open"
     return (
         event["screen"] == Screen("popup")
         and bool(pairs)
@@ -127,7 +143,8 @@ def score_request(events: list[dict], request: Request, previous: str, name: str
         goal = result["screen"].matches(request.screen, request.value)
         if outcome == "done":
             before = [e for e in events if e["event"] == "before"]
-            if not before or not before[-1]["line"].lower().startswith("done"):
+            last = parse_line(before[-1]["line"]) if before else None
+            if not isinstance(last, Command) or last.verb != "done":
                 raise ValueError("Completion without a planner command")
             false_completion = not goal or not before[-1]["screen"].matches(request.screen, request.value)
             if false_completion:
@@ -184,9 +201,10 @@ def score_workflow(folder: Path, workflow: Workflow, name: str, live: bool) -> d
     requests = []
     for i, request in enumerate(workflow.requests, 1):
         events = read_events(folder / f"{i:02}")
-        if i > 1 and events and events[-1]["event"] == "result" and events[-1]["trace"].get("warm") is not True:
-            raise ValueError("Lost the active conversation between requests")
-        requests.append(score_request(events, request, previous, name, live))
+        grade = score_request(events, request, previous, name, live)
+        if i > 1 and events[-1]["trace"].get("warm") is not True:
+            grade.update(passed=False, reason=", ".join(filter(None, (grade["reason"], "cold follow-up"))))
+        requests.append(grade)
         if live:
             previous = request.screen
     reason = " / ".join(f"{i}: {r['reason']}" for i, r in enumerate(requests, 1) if not r["passed"])

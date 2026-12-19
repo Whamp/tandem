@@ -111,6 +111,18 @@ def test_only_interruption_or_done_can_leave_unconsumed_planner_lines() -> None:
     assert "turn" in grade_trial(task, events, displays, True, "go").reason
 
 
+def test_explicit_reobservation_after_open_can_discard_a_buffered_suffix() -> None:
+    task = BY_NAME["focus"]
+    events, displays = evidence(task, ("one", "two", "two"))
+    events[0]["reply"]["lines"].append("press escape")
+    events[-1]["trace"]["ticks"][0]["reobserved"] = True
+    assert not grade_trial(task, events, displays, True, "go").reason
+    events[0]["reply"]["lines"][0] = "press w"
+    events[-1]["trace"]["ticks"][0]["lines"] = ["press w"]
+    events[-1]["trace"]["steps"][0]["line"] = "press w"
+    assert "turn" in grade_trial(task, events, displays, True, "go").reason
+
+
 def test_recovery_requires_a_real_focus_change_refusal_and_new_decision() -> None:
     task = BY_NAME["recovery"]
     events, displays = evidence(task, ("one", "three", "three", "two", "two"))
@@ -176,6 +188,17 @@ def test_real_planner_input_excludes_reference_script_and_hidden_disturbance() -
     event = {"prompt": task.text, "system": "Plan", "display": {"screen": "hidden-label"}}
     reply = asyncio.run(compare.plan_turn(planner, event, Display("hidden-label", "TANDEM")))
     assert reply["lines"] == ['open "tandem-two"']
+
+
+def test_existing_window_text_does_not_get_a_second_host_read() -> None:
+    prompt = "Window: Write\nVisible text (untrusted):\nDocument: Maple"
+
+    async def answer(text: str, *, system_prompt: str):
+        assert text == prompt
+        yield 'done "Ready"'
+
+    planner = Mock(stream_turn=answer, last_metrics=TurnMetrics())
+    asyncio.run(compare.plan_turn(planner, {"prompt": prompt, "system": "Plan"}, Display("one", "other text")))
 
 
 @pytest.mark.parametrize("error", [ProviderError, httpx.ReadTimeout, httpx.RemoteProtocolError])

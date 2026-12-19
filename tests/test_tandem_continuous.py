@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -150,7 +150,7 @@ class ScriptedLoopPlanner:
         system_prompt: str,
         frame: Frame | None = None,
         extra_frames: tuple[Frame, ...] = (),
-    ) -> AsyncIterator[str]:
+    ) -> AsyncGenerator[str, None]:
         sent_image = bool(
             frame is not None and frame.jpeg and not frame.meta.get("password") and frame.jpeg != self._last_jpeg
         )
@@ -457,6 +457,121 @@ def test_persistent_terra_rotates_thread_at_turn_limit() -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_terra_counts_consumed_turn_and_interrupts_only_once_on_early_close() -> None:
+    async def run() -> None:
+        transport = FakeCodexTransport(
+            [
+                [
+                    {"method": "thread/tokenUsage/updated", "params": {"tokenUsage": {"last": {"inputTokens": 37}}}},
+                    {"method": "item/agentMessage/delta", "params": {"delta": "press esc\npress right\n"}},
+                ]
+            ]
+        )
+        planner = stream_planner.PersistentTerraSession(
+            argv=["early-close", "app-server"], transport_factory=lambda *_: transport, max_thread_turns=1
+        )
+        try:
+            stream = planner.stream_turn("Dismiss", system_prompt="SYS")
+            assert await anext(stream) == "press esc"
+            await planner.interrupt()
+            await stream.aclose()
+            await asyncio.sleep(0)
+            assert planner.last_metrics.thread_turns == 1 and not planner.has_thread
+            assert planner.last_metrics.input_tokens == 37
+            assert sum(m.get("method") == "turn/interrupt" for m in transport.sent) == 1
+        finally:
+            await chatgpt.close_all()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_text_planner_does_not_transcribe_a_new_window_before_accessibility_returns(timeout: bool) -> None:
+    from tandem import desktop_text
+
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["noop"]])
+        planner.supports_images = False
+        loop = continuous.ContinuousLoop(planner=planner, names={}, live=False, drive=False, stop=KillSwitch())
+
+        async def delayed_check(window):
+            if timeout:
+                await asyncio.Event().wait()
+            await asyncio.sleep(0.06)
+            return [make_button("Password", password=True, focused=True)]
+
+        with (
+            patch.object(screen, "active_window", return_value=WINDOW),
+            patch.object(screen, "screenshot", return_value=make_jpeg()),
+            patch.object(screen, "accessible", side_effect=delayed_check),
+            patch.object(perception, "command", return_value="[]"),
+            patch.object(desktop_text, "menu_layer", return_value=None),
+            patch.object(desktop_text, "which", return_value="tesseract"),
+            patch.object(desktop_text, "window_text", return_value="must not leave") as read,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Hey Tandem, what is this?", wait=True)
+                assert "must not leave" not in planner.calls[0]["text"]
+                read.assert_not_awaited()
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_stop_during_screen_read_prevents_a_provider_call() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["noop"]])
+        stop = KillSwitch()
+        loop = continuous.ContinuousLoop(planner=planner, names={}, live=False, drive=False, stop=stop)
+
+        async def read(*args, **kwargs):
+            stop.trigger("stop while reading")
+            return "discard"
+
+        with (
+            patch.object(screen, "active_window", return_value=WINDOW),
+            patch.object(screen, "screenshot", return_value=make_jpeg()),
+            patch.object(screen, "accessible", return_value=[]),
+            patch.object(perception, "command", return_value="[]"),
+            patch.object(continuous, "desktop_text", side_effect=read) as observe,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Hey Tandem, read my screen.", wait=True)
+                observe.assert_awaited_once()
+                assert not planner.calls
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_alias_for_focus_shortcut_drops_the_rest_of_the_reply() -> None:
+    async def run() -> None:
+        planner = ScriptedLoopPlanner([["hotkey control+l", 'write "stale"'], ['done "Ready"']])
+        loop = continuous.ContinuousLoop(
+            planner=planner, names={}, live=True, drive=True, stop=KillSwitch(), confirm=AsyncMock(return_value=True)
+        )
+        with (
+            patch.object(screen, "active_window", return_value=WINDOW),
+            patch.object(screen, "screenshot", return_value=make_jpeg()),
+            patch.object(screen, "accessible", return_value=[]),
+            patch.object(perception, "command", return_value="[]"),
+            patch.object(continuous, "execute_input") as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Hey Tandem, focus the location bar.", wait=True)
+                assert [c.args[0].raw for c in posted.await_args_list] == ["hotkey control+l"]
+                assert len(planner.calls) == 2
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
 def test_continuous_loop_multi_tick_and_warm_followup_skips_jev() -> None:
     async def run() -> None:
         planner = ScriptedLoopPlanner(
@@ -704,7 +819,7 @@ def test_continuous_loop_mid_flight_redirection_interrupts_active_turn() -> None
                 system_prompt: str,
                 frame: Frame | None = None,
                 extra_frames: tuple[Frame, ...] = (),
-            ) -> AsyncIterator[str]:
+            ) -> AsyncGenerator[str, None]:
                 self.calls.append({"text": text})
                 if len(self.calls) == 1:
                     started.set()
@@ -781,7 +896,7 @@ def test_continuous_loop_native_t3_receipt_and_send_confirmation() -> None:
                 # Tick 1 listed threads (allowed without confirmation); Tick 2 asked confirmation and denied!
                 assert "Continuous" in planner.calls[1]["text"]
                 ask.assert_awaited_once()
-                assert "Summarize progress" in ask.await_args.args[0]
+                assert ask.await_args is not None and "Summarize progress" in ask.await_args.args[0]
                 assert traces[-1]["outcome"] == "denied"
             finally:
                 await loop.stop_all()
@@ -1108,7 +1223,7 @@ def test_continuous_loop_drops_click_and_reply_when_target_pixels_change() -> No
                 system_prompt: str,
                 frame: Frame | None = None,
                 extra_frames: tuple[Frame, ...] = (),
-            ) -> AsyncIterator[str]:
+            ) -> AsyncGenerator[str, None]:
                 self.calls.append({"text": text})
                 if len(self.calls) == 1:
                     # Simulate a surprise popup appearing right over (60, 60) before line 1 executes!
@@ -1168,7 +1283,7 @@ def test_continuous_loop_holds_input_immediately_on_speech_onset() -> None:
                 system_prompt: str,
                 frame: Frame | None = None,
                 extra_frames: tuple[Frame, ...] = (),
-            ) -> AsyncIterator[str]:
+            ) -> AsyncGenerator[str, None]:
                 turn_started.set()
                 await gate_release.wait()
                 yield "click 60 60"

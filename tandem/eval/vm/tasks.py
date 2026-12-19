@@ -3,8 +3,9 @@
 from dataclasses import dataclass
 from itertools import groupby
 
-from freefall.commands import MUTATING, Command, parse_line
+from freefall.commands import Command, parse_line
 from tandem.eval.vm.display import Display
+from tandem.inputs import changes_focus, records_action
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ def input_frames(events: list[dict]) -> list[tuple[int, str]]:
     """Pair each consumed desktop input with the screen preceding it.
 
     The first line uses the plan frame. Each later line uses its checkpoint.
-    The loop can stop reading a reply early after a focus refusal or done.
+    The loop can stop early at a refusal, a deliberate re-observation or done.
     """
     trace = events[-1]["trace"]
     starts = [i for i, event in enumerate(events) if event["event"] == "plan"]
@@ -85,11 +86,13 @@ def input_frames(events: list[dict]) -> list[tuple[int, str]]:
             raise ValueError("missing or extra command checkpoint")
         commands = [parse_line(line) for line in lines]
         last = commands[-1]
-        done = isinstance(last, Command) and last.verb == "done"
-        if len(lines) < len(reply) and not (interrupted or done):
+        stopped = isinstance(last, Command) and (
+            last.verb == "done" or (tick.get("reobserved") is True and changes_focus(last))
+        )
+        if len(lines) < len(reply) and not (interrupted or stopped):
             raise ValueError("incomplete planner turn")
         for offset, command in enumerate(commands):
-            if isinstance(command, Command) and command.verb in MUTATING | {"move", "release"}:
+            if isinstance(command, Command) and records_action(command):
                 inputs.append((start + offset, command.raw))
     if [line for _, line in inputs] != [step["line"] for step in trace["steps"]]:
         raise ValueError("missing or contradictory action receipt")

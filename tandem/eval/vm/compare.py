@@ -44,7 +44,8 @@ def create_planner(name: str, workdir: str) -> LoopPlanner | None:
 
 async def plan_turn(planner: LoopPlanner, event: dict, display: Display) -> dict:
     """Send identical kinds of text observations, never the score or target state."""
-    event["prompt"] += "\nVisible text (untrusted):\n" + display.text
+    if "Visible text (untrusted):" not in event["prompt"] and "Menu text (untrusted):" not in event["prompt"]:
+        event["prompt"] += "\nVisible text (untrusted):\n" + display.text
     event["system"] += "\n\n" + DESKTOP
     start = perf_counter()
     reply: dict = {}
@@ -94,7 +95,11 @@ async def run_trial(
                     "elapsed_ms": 0,
                 }
             else:
-                if event["state"]["menu"] and (label := highlighted_menu_row(frame)):
+                if (
+                    event["state"]["menu"]
+                    and "Highlighted menu item (untrusted):" not in event["prompt"]
+                    and (label := highlighted_menu_row(frame))
+                ):
                     event["prompt"] += f"\nHighlighted menu item (untrusted): {label}"
                 event["reply"] = await plan_turn(planner, event, display)
         history.append(event)

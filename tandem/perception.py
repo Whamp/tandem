@@ -196,6 +196,7 @@ class ScreenWatcher:
         self._event_task: asyncio.Task[None] | None = None
         self._poke_event = asyncio.Event()
         self._ax_event = asyncio.Event()
+        self._ax_ready = asyncio.Event()
         self._change_event = asyncio.Event()
         self._sample_lock = asyncio.Lock()
 
@@ -328,6 +329,20 @@ class ScreenWatcher:
             except TimeoutError:
                 pass
 
+    async def ready_for_text(self, timeout_s: float = 0.6) -> bool:
+        """Wait for the first accessibility result on a new window before OCR."""
+        if self._view is None:
+            return False
+        if self._ax_window is not None and _same_window_geometry(self._view.window, self._ax_window):
+            return True
+        self._ax_ready.clear()
+        self._ax_event.set()
+        try:
+            await asyncio.wait_for(self._ax_ready.wait(), timeout_s)
+        except TimeoutError:
+            return False
+        return self._ax_window is not None and _same_window_geometry(self._view.window, self._ax_window)
+
     async def _ax_loop(self) -> None:
         while self._running:
             self._ax_event.clear()
@@ -342,6 +357,7 @@ class ScreenWatcher:
                         current = self._view
                         if current is not None and _same_window_geometry(current.window, window):
                             self._apply_accessibility(current, window, elements)
+                            self._ax_ready.set()
             try:
                 await asyncio.wait_for(self._ax_event.wait(), timeout=1.0 if self._active else 2.5)
             except TimeoutError:

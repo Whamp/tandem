@@ -13,9 +13,10 @@ from freefall.types import Frame
 from tandem import hyprland
 from tandem.continuous import ContinuousLoop
 from tandem.eval.vm.bridge import foreground, start_shell
-from tandem.eval.vm.protocol import read_message, send_message
+from tandem.eval.vm.protocol import command_in_view, read_message, send_message
 from tandem.eval.vm.window import FocusPlanner, decline_confirmation, require_guest, run_loop
 from tandem.intent import app_names
+from tandem.inputs import pressed_keys
 from tandem.native_hub import NativeHub
 from tandem.stream_planner import TurnMetrics
 
@@ -40,17 +41,22 @@ async def confirm_fixture(summary: str) -> bool:
     Files. Only accept Return on a menu or the one-button notification.
     """
     require_guest()
-    summary = summary.removesuffix(" (the focused element is unknown)")
-    if summary in {'open "Files"', "press super+space"}:
+    cmd = parse_line(summary.removesuffix(" (the focused element is unknown)"))
+    if not isinstance(cmd, Command):
+        return False
+    keys = pressed_keys(cmd)
+    if (cmd.verb == "open" and cmd.args["text"] == "Files") or keys == ("cmd", "space"):
         return True
     state = await foreground()
     if state["menu"]:
-        return summary == "press return"
+        return keys == ("return",)
     if state["class"] not in {"folio", "omawrite", "zenity"}:
         return False
     if state["class"] == "zenity" and state["title"] == "Preview ready":
-        return summary == "press return"
-    return summary in {"press ctrl+a", "press ctrl+l"} or bool(re.fullmatch(r'type "[a-zA-Z0-9/._-]{1,64}"', summary))
+        return keys == ("return",)
+    return keys in {("control", "a"), ("control", "l"), ("delete",)} or (
+        cmd.verb == "type" and re.fullmatch(r"[a-zA-Z0-9/._-]{1,64}", cmd.args["text"]) is not None
+    )
 
 
 def planner_image(frame: Frame) -> dict:
@@ -85,6 +91,12 @@ class StreamingGuestPlanner:
     ) -> AsyncGenerator[str, None]:
         event: dict = {"event": "plan", "prompt": text, "system": system_prompt}
         self.interrupted = False
+        context: dict = {}
+        if frame:
+            context["frame_size"] = [frame.width, frame.height]
+            table = self.loop.session.elements.for_frame(frame.width, frame.height)
+            if table:
+                context["controls"] = [(n, el.get("enabled", True)) for n, el in table.elements.items()]
         if self.supports_images:
             if frame and not frame.meta.get("password"):
                 event["frame"] = planner_image(frame)
@@ -98,7 +110,7 @@ class StreamingGuestPlanner:
                 if "line" not in reply:
                     return
                 line = reply["line"]
-                parsed = parse_line(line)
+                parsed = command_in_view(line, context)
                 intervention = ""
                 if self.disturbance and isinstance(parsed, Command) and parsed.verb in MUTATING:
                     intervention, self.disturbance = self.disturbance, ""
@@ -108,7 +120,8 @@ class StreamingGuestPlanner:
                         await show_dialog(entry=False)
                         await self.loop.watcher.refresh_now(refresh_windows=True)
                 send_message(
-                    self.channel, dict(event="before", line=line, state=await foreground(), intervention=intervention)
+                    self.channel,
+                    dict(event="before", line=line, state=await foreground(), intervention=intervention, **context),
                 )
                 await asyncio.to_thread(read_message, self.channel)
                 yield line

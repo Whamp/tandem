@@ -5,11 +5,32 @@ import configparser
 import json
 from pathlib import Path
 
-from freefall.commands import Command
+from freefall.commands import Command, Rejected
 from freefall.safety.killswitch import KillSwitch
 from tandem.intent import TARGETS
 from tandem.omarchy import Destination, command, cua, destination, launch_app
 from tandem.screen import Snapshot, accessible, active_window, controls
+
+
+def pressed_keys(cmd: Command | Rejected | None) -> tuple[str, ...]:
+    """Use Freefall's normalized key names regardless of spelling in the reply."""
+    return tuple(cmd.args["keys"]) if isinstance(cmd, Command) and cmd.verb == "press" else ()
+
+
+def changes_focus(cmd: Command) -> bool:
+    """These actions need a fresh view before the planner can act again."""
+    return cmd.verb == "open" or pressed_keys(cmd) in {
+        ("escape",),
+        ("control", "l"),
+        ("cmd", "escape"),
+        ("cmd", "space"),
+        ("option", "tab"),
+    }
+
+
+def records_action(cmd: Command) -> bool:
+    """Whether the continuous loop sends this command to the gate for a receipt."""
+    return cmd.verb not in {"done", "say", "wait", "inspect", "task", "note", "mark", "highlight", "el_point"}
 
 
 async def check_window(view: Snapshot, stop: KillSwitch):

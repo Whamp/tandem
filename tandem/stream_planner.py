@@ -115,6 +115,7 @@ class PersistentTerraSession:
         self._thread_id: str | None = None
         self._thread_prompt: str = ""
         self._active_turn_id: str = ""
+        self._interrupt_sent = False
         self._thread_turns: int = 0
         self._last_input_tokens: int = 0
         self._last_image_jpeg: bytes | None = None
@@ -201,7 +202,7 @@ class PersistentTerraSession:
         """Interrupt any currently running turn on the persistent thread."""
         thread_id = self._thread_id
         turn_id = self._active_turn_id
-        if not thread_id or not turn_id:
+        if not thread_id or not turn_id or self._interrupt_sent:
             return
         try:
             client = await self._client()
@@ -211,6 +212,7 @@ class PersistentTerraSession:
                     {"threadId": thread_id, "turnId": turn_id},
                     timeout=5,
                 )
+                self._interrupt_sent = True
         except (ProviderError, OSError, TimeoutError):
             pass
 
@@ -255,6 +257,7 @@ class PersistentTerraSession:
             turn = await client.request("turn/start", turn_params)
             turn_id = str(((turn or {}).get("turn") or {}).get("id") or "")
             self._active_turn_id = turn_id
+            self._interrupt_sent = False
 
             deadline = asyncio.get_running_loop().time() + self.turn_timeout_s
             while True:
@@ -322,17 +325,20 @@ class PersistentTerraSession:
                 if metrics.first_line_ms is None:
                     metrics.first_line_ms = round((perf_counter() - started_at) * 1000)
                 yield trailing
-            self._thread_turns += 1
-            self._last_input_tokens = metrics.input_tokens
-            metrics.thread_turns = self._thread_turns
         except TimeoutError as exc:
             self.reset()
             raise ProviderError(f"the Codex turn took longer than {self.turn_timeout_s:.0f} s") from exc
         finally:
+            # The loop closes a stream at done or a change of focus. Count
+            # those consumed turns toward the same rotation limits.
+            if self._thread_id == thread_id and (finished or metrics.first_line_ms is not None):
+                self._thread_turns += 1
+                self._last_input_tokens = metrics.input_tokens
+                metrics.thread_turns = self._thread_turns
             self._active_turn_id = ""
             metrics.turn_ms = round((perf_counter() - started_at) * 1000)
             client.unsubscribe(thread_id)
-            if turn_id and not finished and not client.closed:
+            if turn_id and not finished and not self._interrupt_sent and not client.closed:
                 try:
                     task = asyncio.ensure_future(
                         client.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}, timeout=5)

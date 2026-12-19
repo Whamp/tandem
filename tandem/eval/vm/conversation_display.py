@@ -52,6 +52,8 @@ def editing_location(frame: Image.Image) -> bool:
 
 def foreground_crop(image: Image.Image, state: dict) -> Image.Image | None:
     """Require a visible active border where Hyprland says the window is."""
+    if not state.get("at") or not state.get("size"):
+        return None
     x, y = state["at"]
     w, h = state["size"]
     if not (0 < x < x + w <= image.width and 0 < y < y + h <= image.height and h > 80):
@@ -64,6 +66,8 @@ def foreground_crop(image: Image.Image, state: dict) -> Image.Image | None:
 def read_screen(image: Image.Image, state: dict) -> Screen:
     """Identify a menu, terminal or application from a full VGA capture and compositor receipt."""
     app = state["class"]
+    if not app:
+        return UNKNOWN
     if state["menu"]:
         menu = observe_display(image).screen
         if app != "tandem-one" or menu not in MENU_LABELS:
