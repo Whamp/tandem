@@ -170,14 +170,25 @@ def test_dialog_ocr_reads_the_focused_field_even_when_the_label_pass_omits_it() 
     assert desktop_text.dialog_entry(image) is None
     image.paste("#70acf0", (50, 120, 440, 154))
     image.paste("#ebebeb", (52, 122, 438, 152))
-    image.paste("black", (63, 130, 118, 143))
-    image.paste("black", (121, 126, 122, 148))
-    # Compressed pixels on a blinking caret can fall just below the ink threshold.
-    image.putpixel((121, 135), (150, 150, 150))
+    image.paste("black", (63, 130, 118, 141))
+    # On a fading caret the JPEG can retain only one dark pixel.
+    image.paste("#9b9b9b", (121, 126, 122, 148))
+    image.putpixel((121, 134), (140, 140, 140))
+    image.putpixel((121, 135), (170, 170, 170))
     with patch.object(desktop_text, "read_visible_text", side_effect=["Project name", "Saturn"]) as read:
         text = asyncio.run(desktop_text.window_text(image, "zenity"))
         assert "Project name" in text and "Focused field: Saturn" in text
         crop = read.await_args_list[1].args[0]
-        assert crop.tobytes().count(255) == 55 * 13  # only the ink, no trailing caret
+        ink = crop.point(lambda x: 255 * (x > 70))
+        assert ink.tobytes().count(255) == 55 * 11  # only the ink, no trailing caret
     image.paste("#70acf0", (50, 191, 440, 193))
     assert desktop_text.dialog_entry(image) is None
+
+
+def test_light_field_keeps_a_narrow_final_letter() -> None:
+    field = Image.new("L", (240, 24), 235)
+    field.paste(30, (10, 6, 35, 17))
+    field.paste(30, (39, 6, 40, 17))
+    with patch.object(desktop_text, "read_visible_text", return_value="Hill") as read:
+        asyncio.run(desktop_text.field_text(field))
+        assert read.call_args.args[0].tobytes().count(225) == 26 * 11

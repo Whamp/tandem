@@ -122,17 +122,20 @@ async def read_menu(layer: dict) -> str:
 async def field_text(image: Image.Image) -> str:
     """Read an editor field without merging the trailing caret into the last letter."""
     gray = image.convert("L")
-    if gray.resize((1, 1)).tobytes()[0] >= 128:
+    light = gray.resize((1, 1)).tobytes()[0] >= 128
+    if light:
         gray = ImageOps.invert(gray)
-    mask = gray.point(lambda x: 255 if x > 110 else 0)
+    # The GTK caret fades as it blinks. Include its dim ends when measuring
+    # the height, so it stays distinguishable from a short final letter.
+    ink, caret = (95, 70) if light else (110, 90)
+    mask = gray.point(lambda x: 255 if x > ink else 0)
     bounds = mask.getbbox()
     if not bounds:
         return ""
     left, top, right, bottom = bounds
     if 13 <= bottom - top <= 32:
         for _ in range(2):
-            # A blinking caret can fade slightly below the ink threshold in JPEG.
-            if right <= left or min(gray.crop((right - 1, top, right, bottom)).tobytes()) <= 90:
+            if right <= left or min(gray.crop((right - 1, top, right, bottom)).tobytes()) <= caret:
                 break
             right -= 1
     if right <= left:
