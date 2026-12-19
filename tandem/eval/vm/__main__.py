@@ -4,29 +4,20 @@ import argparse
 import json
 import subprocess
 import tempfile
-import time
 from io import BufferedRWPair
 from pathlib import Path
 
 from tandem.eval.vm.boot import check_host
-from tandem.eval.vm.host import guest_session, read_display, record_environment
+from tandem.eval.vm.host import guest_session, record_environment, sample_workspace
 from tandem.eval.vm.protocol import read_message, send_message
-from tandem.eval.vm.workspaces import CASES, rescore_run, visible_workspace
+from tandem.eval.vm.workspaces import CASES, rescore_run
 
 
 def capture(qmp: BufferedRWPair, path: Path, expected: int, *, unchanged: bool = False) -> int | None:
-    """Allow repaint on a switch. Observe the full quiet window on a no-op."""
-    deadline = time.monotonic() + (1.2 if unchanged else 3)
-    previous = None
-    while True:
-        frame = read_display(qmp, path.parent)
-        seen = visible_workspace(frame)
-        settled = seen != expected if unchanged else seen == previous == expected
-        if settled or time.monotonic() >= deadline:
-            frame.save(path)
-            return seen if unchanged or seen == previous else None
-        previous = seen
-        time.sleep(0.12)
+    """Save the final observation, including an unexpected intermediate screen."""
+    frame, seen = sample_workspace(qmp, path.parent, expected, unchanged=unchanged)
+    frame.save(path)
+    return seen
 
 
 def exercise(events: BufferedRWPair, qmp: BufferedRWPair, output: Path, live: bool) -> None:

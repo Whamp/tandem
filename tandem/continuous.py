@@ -19,6 +19,7 @@ import re
 from collections.abc import Callable
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
+from pathlib import Path
 from time import monotonic, perf_counter
 from typing import Any
 from uuid import uuid4
@@ -106,6 +107,12 @@ def build_system_prompt(*, t3_available: bool = False, mode: str, native_hint: s
         parts.append(
             "Mode: dry-run. Commands are recorded, not executed, so the screen will not change. "
             'Emit the planned commands once and finish with done "summary".'
+        )
+    elif mode == "drive" and Path("/usr/share/omarchy/shell/shell.qml").is_file():
+        parts.append(
+            "On stock Omarchy, Super+Escape opens the System menu. Up and Down move the selection. "
+            "Right opens a submenu. Left or Backspace goes up one level. "
+            "Escape dismisses the whole menu. Press it once, then check the new screen before sending more input."
         )
     return "\n\n".join(parts)
 

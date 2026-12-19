@@ -19,17 +19,15 @@ from tandem.desktop import GoPlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.vm.boot import check_host
 from tandem.eval.vm.display import Display, observe_display
-from tandem.eval.vm.host import guest_session, read_display, record_environment
+from tandem.eval.vm.host import guest_session, read_display, record_environment, sample_workspace
 from tandem.eval.vm.protocol import read_message, send_message
-from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, screen_route
+from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, inputs_after_goal, screen_route
 from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner, TurnMetrics
 
 MODELS = {"scripted": "scripted", "go": DEEPSEEK, "terra": TERRA}
 DESKTOP = """
 This Omarchy desktop provides text observations only. Each turn includes an untrusted OCR reading of the display.
 Use open, press, type, wait, done or noop. Give one command, then check the next observation.
-Super+Escape opens Omarchy's System menu. Up and Down move the selection. Right opens the selected submenu.
-Left or Backspace goes up a level. Escape dismisses the menu.
 Calculator is installed. Verify the result before saying done.
 """.strip()
 
@@ -78,7 +76,10 @@ async def run_trial(
         event = await asyncio.to_thread(read_message, events)
         if event["event"] == "error":
             raise RuntimeError(event["error"])
-        frame = read_display(qmp, output)
+        if event["event"] == "result" and not request["live"]:
+            frame, _ = sample_workspace(qmp, output, 1, unchanged=True)
+        else:
+            frame = read_display(qmp, output)
         event["image"] = f"{len(history):02}.png"
         frame.save(output / event["image"])
         display = observe_display(frame)
@@ -151,15 +152,23 @@ def evaluate_run(output: Path, *, replay: bool) -> list[dict]:
             else:
                 events, displays = asyncio.run(exercise_task(folder, task, name, live))
             reason = grade_trial(task, events, displays, live, name)
+            reached = live and not reason
+            extra = inputs_after_goal(task, events, displays) if reached else []
+            if extra:
+                reason = "input after completion: " + ", ".join(extra)
             plans = [event["reply"] for event in events if event["event"] == "plan"]
             elapsed = sum(plan["elapsed_ms"] for plan in plans)
             route = screen_route(displays)
-            blocked = any(step["verdict"] != "allow" for step in events[-1].get("trace", {}).get("steps", []))
+            blocked = bool(events) and any(
+                step["verdict"] != "allow" for step in events[-1].get("trace", {}).get("steps", [])
+            )
             rows.append(
                 dict(
                     trial=trial,
                     task=key,
                     passed=not reason,
+                    goal_reached=reached,
+                    extra_inputs=extra,
                     blocked=blocked,
                     reason=reason,
                     route=route,

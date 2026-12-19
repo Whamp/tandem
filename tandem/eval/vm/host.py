@@ -15,6 +15,7 @@ from PIL import Image
 
 from tandem.eval.vm.boot import KERNEL, guest_command
 from tandem.eval.vm.protocol import read_message, send_message
+from tandem.eval.vm.workspaces import visible_workspace
 
 
 def qmp_command(qmp: BufferedRWPair, name: str, **args: str) -> None:
@@ -34,6 +35,22 @@ def read_display(qmp: BufferedRWPair, output: Path) -> Image.Image:
         frame.load()
     ppm.unlink()
     return frame
+
+
+def sample_workspace(
+    qmp: BufferedRWPair, output: Path, expected: int, *, unchanged: bool
+) -> tuple[Image.Image, int | None]:
+    """Allow repaint on a switch. Observe the full quiet window on a no-op."""
+    deadline = time.monotonic() + (1.2 if unchanged else 3)
+    previous = None
+    while True:
+        frame = read_display(qmp, output)
+        seen = visible_workspace(frame)
+        settled = seen != expected if unchanged else seen == previous == expected
+        if settled or time.monotonic() >= deadline:
+            return frame, seen if unchanged or seen == previous else None
+        previous = seen
+        time.sleep(0.12)
 
 
 @contextmanager

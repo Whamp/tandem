@@ -61,6 +61,34 @@ def screen_route(displays: list[Display]) -> tuple[str, ...]:
     return tuple(name for name, _ in groupby(display.screen for display in displays))
 
 
+def inputs_after_goal(task: PlannerTask, events: list[dict], displays: list[Display]) -> list[str]:
+    """Find actions sent after success, even within a single multi-command reply.
+
+    A plan frame precedes its first line. Each later line has a checkpoint.
+    Wait and done have no action receipt. Only count inputs actually posted.
+    """
+    receipts = iter(events[-1]["trace"]["steps"])
+    receipt = next(receipts, None)
+    lines = iter(())
+    extra = []
+    reached = False
+    for i, (event, display) in enumerate(zip(events, displays, strict=True)):
+        if event["event"] == "plan":
+            lines = iter(event["reply"]["lines"])
+        elif event["event"] != "checkpoint":
+            continue
+        if screen_route(displays[: i + 1]) == task.route and display.readout == task.readout:
+            reached = True
+        line = next(lines, None)
+        if receipt is not None and line == receipt["line"]:
+            if reached and receipt["posted"]:
+                extra.append(receipt["line"])
+            receipt = next(receipts, None)
+    if receipt is not None:
+        raise ValueError("Action receipt has no matching planner command and checkpoint")
+    return extra
+
+
 def grade_trial(task: PlannerTask, events: list[dict], displays: list[Display], live: bool, planner: str) -> str:
     """Return a specific failure reason, or an empty string for a verified trial."""
     if not events or len(events) != len(displays) or events[0]["event"] != "plan" or events[-1]["event"] != "result":
@@ -78,6 +106,9 @@ def grade_trial(task: PlannerTask, events: list[dict], displays: list[Display], 
         return f"loop ended with {trace['outcome']}"
     if [reply["lines"] for reply in plans] != [tick["lines"] for tick in trace["ticks"]]:
         return "missing or contradictory planner turns"
+    checkpoints = sum(1 for event in events if event["event"] == "checkpoint")
+    if checkpoints != sum(max(0, len(reply["lines"]) - 1) for reply in plans):
+        return "missing or extra command checkpoint"
     for event, display in zip(events, displays, strict=True):
         if not display.matches(event["state"]):
             return f"unrecognized or contradictory screen at {event['image']}"

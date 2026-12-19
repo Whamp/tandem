@@ -11,11 +11,22 @@ from brain_host import as_brain_host
 from PIL import Image
 
 from freefall.safety.killswitch import KillSwitch
-from tandem import inputs, omarchy, perception
+from tandem import continuous, inputs, omarchy, perception
 from tandem.eval.vm import __main__ as smoke
-from tandem.eval.vm import boot, guest, window
+from tandem.eval.vm import boot, guest, host, window
 from tandem.eval.vm.protocol import read_message, send_message
 from tandem.eval.vm.workspaces import CASES, rescore_run
+
+
+def test_omarchy_menu_shortcuts_are_specific_to_drive_and_the_installed_shell() -> None:
+    with patch.object(Path, "is_file", return_value=True):
+        prompt = continuous.build_system_prompt(mode="drive")
+        assert "Super+Escape" in prompt and "Right opens a submenu" in prompt
+        assert "Escape dismisses the whole menu" in prompt
+        for mode in ("dry-run", "background"):
+            assert "Super+Escape" not in continuous.build_system_prompt(mode=mode)
+    with patch.object(Path, "is_file", return_value=False):
+        assert "Super+Escape" not in continuous.build_system_prompt(mode="drive")
 
 
 def test_launch_waits_for_exit_without_capturing_the_apps_stdout(tmp_path: Path) -> None:
@@ -96,9 +107,9 @@ def test_no_change_check_catches_a_delayed_switch(tmp_path: Path) -> None:
     red = Image.new("RGB", (64, 48), "#7c2846")
     path = tmp_path / "preview.png"
     with (
-        patch.object(smoke, "read_display", side_effect=[blue, blue, red]),
-        patch.object(smoke.time, "sleep"),
-        patch.object(smoke.time, "monotonic", side_effect=[0, 0, 0.12, 0.24]),
+        patch.object(host, "read_display", side_effect=[blue, blue, red]),
+        patch.object(host.time, "sleep"),
+        patch.object(host.time, "monotonic", side_effect=[0, 0, 0.12, 0.24]),
     ):
         assert smoke.capture(Mock(), path, 1, unchanged=True) == 2
     with Image.open(path) as failed:

@@ -12,7 +12,7 @@ from PIL import Image
 from freefall.providers.base import ProviderError
 from tandem.eval.vm import compare, display
 from tandem.eval.vm.display import Display
-from tandem.eval.vm.tasks import BY_NAME, TASKS, PlannerTask, grade_trial, screen_route
+from tandem.eval.vm.tasks import BY_NAME, TASKS, PlannerTask, grade_trial, inputs_after_goal, screen_route
 from tandem.stream_planner import TurnMetrics
 
 
@@ -194,3 +194,61 @@ def test_no_model_calls_by_default() -> None:
             compare.main()
         assert exc.value.code == 2
         create.assert_not_called()
+
+
+def test_empty_event_log_is_an_incomplete_trial(tmp_path: Path) -> None:
+    info = dict(planner="go", model=compare.MODELS["go"], tasks=["focus"], repeat=1, live=True)
+    (tmp_path / "run.json").write_text(json.dumps(info))
+    folder = tmp_path / "01-focus"
+    folder.mkdir()
+    (folder / "request.json").write_text(json.dumps(BY_NAME["focus"].request("go", True)))
+    (folder / "events.jsonl").write_text("")
+    (row,) = compare.evaluate_run(tmp_path, replay=True)
+    assert not row["passed"] and row["reason"] == "incomplete trial"
+
+
+def test_comparison_excludes_failed_times_and_rejects_unmatched_runs(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    first, second = tmp_path / "one", tmp_path / "two"
+    shared = dict(tasks=["menu"], repeat=3, live=True, kernel="test", packages=["same"])
+    for directory in (first, second):
+        directory.mkdir()
+        (directory / "run.json").write_text(json.dumps(dict(shared, model=directory.name)))
+    rows = [
+        {"task": "menu", "planner_ms": 5, "passed": False},
+        {"task": "menu", "planner_ms": 1000, "passed": True},
+        {"task": "menu", "planner_ms": 3000, "passed": True},
+    ]
+    with patch.object(compare, "evaluate_run", return_value=rows):
+        compare.compare_saved_runs([first, second])
+        assert capsys.readouterr().out.count("2/3  2.00s") == 2
+        (second / "run.json").write_text(json.dumps(dict(shared, tasks=["digits"])))
+        with pytest.raises(ValueError, match="different tasks"):
+            compare.compare_saved_runs([first, second])
+
+
+def test_second_escape_reaches_terminal_after_menu_dismissal() -> None:
+    task = BY_NAME["appearance"]
+    events, displays = evidence(task, ("one", "system", "main", "main", "appearance", "one", "one"))
+    trace = events[-1]["trace"]
+    # One provider reply sends Escape twice. The first closes the menu.
+    # The wait has no action receipt and must not count as another input.
+    reply = ["press escape", "wait 300", "press escape"]
+    trace["ticks"][4]["lines"] = reply
+    events[4]["reply"]["lines"] = reply
+    trace["steps"].append(dict(line="press escape", posted=True, verdict="allow"))
+    for _ in range(2):
+        events.insert(5, {"event": "checkpoint", "state": events[-1]["state"]})
+        displays.insert(5, Display("one", ""))
+    assert not grade_trial(task, events, displays, True, "go")
+    assert inputs_after_goal(task, events, displays) == ["press escape"]
+    del events[5], displays[5]
+    assert "checkpoint" in grade_trial(task, events, displays, True, "go")
+
+
+def test_typing_into_the_new_calculator_is_part_of_the_task() -> None:
+    task = BY_NAME["digits"]
+    events, displays = evidence(task, ("one", "calculator", "calculator", "calculator"))
+    displays[1] = Display("calculator", "keypad", "0")
+    assert not inputs_after_goal(task, events, displays)
