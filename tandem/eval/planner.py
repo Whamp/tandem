@@ -9,6 +9,7 @@ from freefall.providers import chatgpt
 from freefall.types import Message
 from tandem.eval.traces import recording
 from tandem.fireworks import FIREWORKS, FireworksPlanner
+from tandem.usage import api_usage, token_counts
 
 DEEPSEEK = "deepseek-v4.1-flash"
 TERRA = "gpt-6.1-terra"
@@ -30,22 +31,35 @@ class Terra(chatgpt.ChatGPTProvider):
 
 
 async def plan(
-    prompt: str, *, effort: str, model: str = DEEPSEEK, terra: Terra | None = None, session: str | None = None
+    prompt: str,
+    *,
+    effort: str,
+    model: str = DEEPSEEK,
+    terra: Terra | None = None,
+    session: str | None = None,
+    usage: dict | None = None,
 ) -> str:
     """Request text from the selected subscription planner."""
     with recording("planner", model=model, effort=effort, prompt=prompt) as trace:
-        answer = await request_plan(prompt, effort, model, terra, session)
+        counts = usage if usage is not None else {}
+        answer = await request_plan(prompt, effort, model, terra, session, counts)
+        if counts:
+            trace["usage"] = counts
         trace["answer"] = answer
         return answer
 
 
-async def request_plan(prompt: str, effort: str, model: str, terra: Terra | None, session: str | None) -> str:
+async def request_plan(
+    prompt: str, effort: str, model: str, terra: Terra | None, session: str | None, usage: dict
+) -> str:
     if model not in EFFORTS or effort not in EFFORTS[model]:
         raise ValueError("Unsupported planner or effort")
     if model == TERRA:
         if terra is None or terra.model != TERRA or terra.effort != effort:
             raise ValueError("Expected a matching Terra client")
-        return "".join([chunk async for chunk in terra.stream([Message("user", prompt)])]).strip()
+        answer = "".join([chunk async for chunk in terra.stream([Message("user", prompt)])]).strip()
+        usage.update(token_counts(terra.timing))
+        return answer
     if model == FIREWORKS:
         provider = FireworksPlanner()
         url = f"{provider.base_url}/chat/completions"
@@ -68,6 +82,7 @@ async def request_plan(prompt: str, effort: str, model: str, terra: Terra | None
         )
         result.raise_for_status()
         reply = result.json()
+        usage.update(api_usage(reply.get("usage") or {}))
         if reply["model"] != model or reply["choices"][0]["finish_reason"] != "stop":
             raise ValueError("Unexpected model or incomplete plan")
         return reply["choices"][0]["message"]["content"].strip()

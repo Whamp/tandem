@@ -27,6 +27,7 @@ from tandem.desktop import GoPlanner, assist
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
+from tandem.usage import task_usage
 from tandem.fireworks import FIREWORKS, FireworksPlanner
 from tandem.pi_planner import DEFAULT_PI_MODEL, DEFAULT_PI_THINKING, PiRpcPlanner
 from tandem.screen import preload_controls
@@ -123,6 +124,7 @@ async def utterances(
 
 
 def save_voice(voice_id: str, data: dict[str, Any]) -> None:
+    data["usage"] = task_usage(data)
     with recording("voice", trace_id=voice_id, **data):
         pass
 
@@ -494,7 +496,7 @@ async def run_voice(args: argparse.Namespace) -> None:
         elif args.planner == "go" and use_continuous:
             loop_planner = StatelessStreamPlanner(GoPlanner())
         elif args.planner == "fireworks" and use_continuous:
-            loop_planner = StatelessStreamPlanner(FireworksPlanner())
+            loop_planner = StatelessStreamPlanner(FireworksPlanner(vision=getattr(args, "vision", False)))
         elif args.planner == "pi":
             loop_planner = PiRpcPlanner(
                 model=getattr(args, "pi_model", DEFAULT_PI_MODEL),
@@ -646,7 +648,12 @@ def main() -> None:
         "--ask-drive", action="store_true", help="Ask to enable foreground keyboard and pointer control"
     )
     parser.add_argument("--notify", action="store_true", help="Show the listening indicator")
+    parser.add_argument(
+        "--vision", action="store_true", help="Send focused-window screenshots to Fireworks on each planning turn"
+    )
     args = parser.parse_args()
+    if args.vision and (args.planner != "fireworks" or args.legacy_loop):
+        parser.error("--vision requires the continuous Fireworks planner")
     if args.planner == "fireworks" and args.effort != "low":
         parser.error("Fireworks uses low reasoning effort")
     try:

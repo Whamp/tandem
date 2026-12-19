@@ -533,9 +533,10 @@ def test_new_controls_on_the_same_frame_replace_the_planner_snapshot() -> None:
         return loop._format_tick_prompt(speech=None, interrupted=False, view=snapshot, receipts=[], tick=2)
 
     first, updated = view("First"), view("Changed")
-    assert "First" in prompt(first)
+    initial = prompt(first)
+    assert "Controls FULL" in initial and "First" in initial
     planner._turn_count = 1
-    assert "Controls (untrusted)" not in prompt(first)
+    assert "Controls UNCHANGED" in prompt(first)
     loop.session.elements.put(updated.table)
     assert loop.planner_controls is first.table
     assert "Changed" in prompt(updated)
@@ -609,7 +610,7 @@ def test_continuous_loop_multi_tick_and_warm_followup_skips_jev() -> None:
         planner = ScriptedLoopPlanner(
             [
                 ["press w"],
-                ['done "Showing week of Dec 14-20"'],
+                ['done "Showing week of Dec 14-20"', "press left"],
                 ["press right"],
                 ['done "Showing week of Dec 21-27"'],
             ]
@@ -653,6 +654,8 @@ def test_continuous_loop_multi_tick_and_warm_followup_skips_jev() -> None:
                 assert posted.await_count == 1
                 assert traces[-1]["outcome"] == "done"
                 assert "Dec 14-20" in statuses[-1]
+                assert traces[-1]["usage"]["total"]["input_tokens"] == 19400
+                assert traces[-1]["usage"]["planner"]["calls"] == 2
 
                 # Warm follow-up also bypasses Jev AND skips resending unchanged screenshot!
                 await loop.submit_speech("What about next week?", stt_ms=35, wait=True)

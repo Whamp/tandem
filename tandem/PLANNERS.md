@@ -4,7 +4,7 @@
 
 Select DeepSeek V4.1 Flash 1214 with `scripts/tandem on --planner fireworks`.
 This starts the voice listener in dry run. The launcher uses Agent Vault for
-Fireworks and the separate Jev decision service. The planner accepts text only,
+Fireworks and the separate Jev decision service. The planner defaults to text,
 uses low reasoning effort, and keeps the existing safety and stop controls.
 The default planner is unchanged.
 
@@ -149,3 +149,34 @@ the subscriptions and send no desktop input. Keep the proxies separate.
 agent-vault-run .venv/bin/python -m tandem.eval.desktop --effort low --collect /tmp/go-low.jsonl
 .venv/bin/python -m tandem.eval.desktop --model gpt-6.1-terra --effort low --collect /tmp/terra-low.jsonl
 ```
+
+## Comparing planner inputs
+
+The Terra desktop eval uses Codex app-server. Its reported input includes
+session context beyond the task prompt. To measure the same desktop cases
+through Pi with the OpenAI subscription, sign in to Pi and run the following
+outside the API proxy. This starts a fresh Pi RPC session per case, with
+low thinking and no tools or project context files.
+
+```sh
+.venv/bin/python -m tandem.eval.streaming --planner pi-terra --collect pi-terra.jsonl
+```
+
+For visual control, use `scripts/tandem on --planner fireworks --vision`.
+This sends screenshots to Fireworks. The text history omits old image bytes,
+so each turn needs its own view. Password-marked frames are withheld.
+The original Fireworks command remains text-only.
+
+Control lists have three forms. `FULL` replaces the list, even when empty.
+`DIFF` contains `+ #N ...` to add or replace and `- #N` to remove.
+`UNCHANGED` retains the previous list. A new window or thread gets a full
+list. The stateless adapter resets at 12 turns so an edit never depends
+on a discarded baseline. A full list is also used when shorter than a diff.
+
+Desktop eval rows include `usage`. Voice traces include per-turn counts,
+Jev requests, and totals for the utterance. Read local files with
+`scripts/tandem usage path/to/voice-*.jsonl` or pipe JSONL into
+`scripts/tandem usage`. The report omits transcripts. A question mark means
+the provider did not report a count. A trailing plus marks a partial sum.
+Cached input is part of input and reasoning is part of output. Do not add
+these subsets again. Interrupted requests can lack final usage.

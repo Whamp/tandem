@@ -126,6 +126,8 @@ class StreamingGuestPlanner:
                 await asyncio.to_thread(read_message, self.channel)
                 yield line
                 event = {"event": "next"}
+                if line.strip().lower() == "noop" or (parsed and parsed.verb == "done"):
+                    event["usage_only"] = True
         finally:
             send_message(self.channel, {"event": "close", "interrupted": self.interrupted})
             final = await asyncio.to_thread(read_message, self.channel)

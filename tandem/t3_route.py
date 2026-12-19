@@ -7,6 +7,7 @@ from freefall.decide.base import Answer, Question
 from freefall.providers.chatgpt import ChatGPTProvider
 from freefall.types import Message
 from tandem.eval.planner import Terra
+from tandem.usage import token_counts
 
 OTHER = "Other or ambiguous"
 LATEST = "Check the latest T3 thread in a named project, including its recent work"
@@ -111,4 +112,5 @@ async def answer_query(query: ThreadQuery, read, show, provider, record, stop) -
         if stop.stopped:
             raise RuntimeError("Stopped")
         parts.append(part)
+    record.setdefault("events", []).append(dict(kind="turn_done", **token_counts(getattr(provider, "timing", None))))
     return "".join(parts).strip() or status

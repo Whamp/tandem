@@ -287,7 +287,7 @@ class PiRpcPlanner:
         if images:
             payload["images"] = images
 
-        metrics = TurnMetrics(sent_image=sent_image, thread_rotated=rotated)
+        metrics = TurnMetrics(sent_image=sent_image, images=len(images), thread_rotated=rotated)
         self.last_metrics = metrics
         started_at = perf_counter()
         self._streaming = True
@@ -339,12 +339,15 @@ class PiRpcPlanner:
                 if rec_type == "message_end":
                     msg = record.get("message") or {}
                     usage = msg.get("usage") or {}
-                    if isinstance(usage, dict):
+                    if isinstance(usage, dict) and usage:
                         cache_read = int(usage.get("cacheRead") or 0)
                         inp = int(usage.get("input") or 0)
-                        metrics.cached_tokens = cache_read or metrics.cached_tokens
-                        metrics.input_tokens = (inp + cache_read) or metrics.input_tokens
-                        metrics.output_tokens = int(usage.get("output") or metrics.output_tokens)
+                        metrics.cached_tokens = usage.get("cacheRead")
+                        metrics.input_tokens = (
+                            inp + cache_read + int(usage.get("cacheWrite") or 0) if "input" in usage else None
+                        )
+                        metrics.output_tokens = usage.get("output")
+                        metrics.reasoning_tokens = usage.get("reasoningTokens")
                     if msg.get("stopReason") == "error":
                         err = str(msg.get("errorMessage") or "unknown provider error")
                         await self.close()
@@ -361,7 +364,7 @@ class PiRpcPlanner:
                     metrics.first_line_ms = round((perf_counter() - started_at) * 1000)
                 yield trailing
             self._turns += 1
-            self._last_input_tokens = metrics.input_tokens
+            self._last_input_tokens = metrics.input_tokens or 0
             metrics.thread_turns = self._turns
         except TimeoutError as exc:
             await self.close()

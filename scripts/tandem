@@ -7,6 +7,7 @@ case ${1:-} in
 calibrate) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.calibrate "$@" ;;
 onboard) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.onboard "$@" ;;
 teach) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.teaching "$@" ;;
+usage) shift; PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec "$root/.venv/bin/python" -m tandem.usage "$@" ;;
 flag) shift; cd "$root"; exec "$root/.venv/bin/python" -m tandem.feedback "$@" ;;
 status) exec systemctl --user is-active "$unit" ;;
 off) exec systemctl --user stop "$unit" ;;
@@ -20,9 +21,10 @@ on) shift ;;
 *)
     echo "tandem calibrate [--script|--no-save]"
     echo "tandem onboard [--scan] [--json] [--write-manifest [PATH]]"
+    echo "tandem usage [voice-*.jsonl] (reads stdin by default)"
     echo "tandem flag [note]"
     echo "tandem teach [topic|--discard]"
-    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|fireworks|terra|pi] [--pi-model MODEL]"
+    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|fireworks|terra|pi] [--pi-model MODEL] [--vision]"
     exit 2
     ;;
 esac

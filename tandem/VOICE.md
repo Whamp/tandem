@@ -69,9 +69,12 @@ GPU encoder and up to four threads on CPU-only machines.
 Audio stays local. Anyone within earshot can issue a command while the
 microphone is on. Unmatched speech goes to Jev, including ambient speech.
 Terra receives the focused window image, controls, window titles, app names,
-previous request and current request. DeepSeek gets text only. That can
-include text read locally from the focused window when accessible controls
-are missing. Both planners can receive visible Omarchy menu labels. Jev can
+previous request and current request. DeepSeek gets text by default. That
+can include text read locally from the focused window when accessible
+controls are missing. With `--planner fireworks --vision`, Fireworks
+also receives the current eligible screenshot on every planning turn,
+even if unchanged. A fresh session can include up to three earlier
+screenshots. Planners can receive visible Omarchy menu labels. Jev can
 receive focused window images and control labels in both modes. Screenshots
 can contain private information. They capture the visible desktop rectangle,
 including overlapping windows. Neither app isolation nor speaker identification

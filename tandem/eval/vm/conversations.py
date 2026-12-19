@@ -43,7 +43,7 @@ class HostStream:
         self.script: Iterator[str] = iter(())
 
     async def close_turn(self, *, interrupted: bool = False) -> dict:
-        """Never drain unused lines after a terminal message or interruption."""
+        """Stop an interrupted stream without waiting for its unused suffix."""
         if self.stream:
             if self.planner and interrupted:
                 await self.planner.interrupt()
@@ -74,6 +74,12 @@ class HostStream:
         response: dict = {}
         try:
             async with asyncio.timeout(60):
+                if event.get("usage_only"):
+                    # The loop reads to the end for usage after done. Further lines
+                    # are never dispatched, so they have no command checkpoint.
+                    async for _ in self.stream:
+                        pass
+                    return {}
                 line = await anext(self.stream, None)
             if line is not None:
                 response["line"] = line

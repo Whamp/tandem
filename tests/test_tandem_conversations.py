@@ -3,6 +3,7 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from io import BufferedRWPair, BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -51,6 +52,33 @@ def test_early_close_does_not_pull_the_next_line_or_lose_the_turn() -> None:
             ("assistant", 'open "Write"'),
             ("user", "follow up"),
         ]
+
+    asyncio.run(run())
+
+
+def test_usage_after_done_does_not_create_a_phantom_checkpoint() -> None:
+    async def run() -> None:
+        metrics = conversation_guest.TurnMetrics()
+
+        async def provider(*args, **kwargs) -> AsyncGenerator[str, None]:
+            yield 'finish "Ready"'
+            yield "press left"
+            metrics.output_tokens = 17
+
+        host = conversations.HostStream(Mock(stream_turn=provider, last_metrics=metrics, has_thread=True))
+        plan = dict(event="plan", prompt="show me", system="test")
+        first = await host.next_line(plan)
+        # Simulate the host's line, screenshot acknowledgement, end of stream and close reply.
+        responses = [first, {}, {}, {"metrics": {}, "has_thread": True}]
+        inbox = BytesIO(b"".join(json.dumps(r).encode() + b"\n" for r in responses))
+        sent = BytesIO()
+        guest = conversation_guest.StreamingGuestPlanner(BufferedRWPair(inbox, sent), dict(planner="go", images=False))
+        with patch.object(conversation_guest, "foreground", return_value={}):
+            assert [line async for line in guest.stream_turn("show me", system_prompt="test")] == ['finish "Ready"']
+        events = list(map(json.loads, sent.getvalue().splitlines()))
+        assert [e["event"] for e in events] == ["plan", "before", "next", "close"]
+        assert await host.next_line(events[2]) == {}
+        assert (await host.close_turn())["metrics"]["output_tokens"] == 17
 
     asyncio.run(run())
 
