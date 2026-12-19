@@ -407,7 +407,11 @@ class StatelessStreamPlanner:
         buf = ""
         emitted: list[str] = []
         try:
-            async for piece in self.provider.stream(messages, images=images, max_tokens=400):
+            # The provider counts reasoning against this limit. Leave room for a
+            # command after a longer multi-turn decision on a text-only model.
+            async for piece in self.provider.stream(
+                messages, images=images, max_tokens=400 if self.supports_images else 1024
+            ):
                 chunk = str(piece)
                 if not chunk:
                     continue
@@ -428,9 +432,11 @@ class StatelessStreamPlanner:
                     metrics.first_line_ms = round((perf_counter() - started_at) * 1000)
                 emitted.append(trailing)
                 yield trailing
-            self._turns += 1
-            metrics.thread_turns = self._turns
-            if emitted:
-                self._history.append(Message("assistant", "\n".join(emitted)))
         finally:
+            # The loop closes the stream on done and interruption. Keep only the
+            # lines actually handed to the loop, never the unconsumed suffix.
+            if emitted:
+                self._turns += 1
+                metrics.thread_turns = self._turns
+                self._history.append(Message("assistant", "\n".join(emitted)))
             metrics.turn_ms = round((perf_counter() - started_at) * 1000)

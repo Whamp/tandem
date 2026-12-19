@@ -104,3 +104,41 @@ def test_dialog_focus_selection_and_password_are_distinct() -> None:
     assert tokens == {1: "field"}
     (line,) = table.lines()
     assert "Secret" not in line and "focused, selected" in line and "in open dialog" in line
+
+
+def test_calculator_keeps_native_scale_and_excludes_keypad() -> None:
+    image = Image.new("RGB", (613, 732), "#101010")
+    with patch.object(desktop_text, "read_visible_text", return_value="67") as read:
+        assert asyncio.run(desktop_text.window_text(image, "omacalc")) == "67"
+        assert read.call_args.args[0].size == (613, 131)
+        assert not read.call_args.kwargs["enlarge"]
+
+
+def test_editor_omits_caret_and_status_but_keeps_the_last_letter() -> None:
+    image = Image.new("RGB", (613, 732), "#101010")
+    image.paste("white", (120, 42, 121, 68))
+    image.paste("white", (45, 710, 90, 723))
+    with patch.object(desktop_text, "read_visible_text", return_value="text") as read:
+        assert "no text detected" in asyncio.run(desktop_text.window_text(image, "omawrite"))
+        read.assert_not_called()
+        image.paste("white", (95, 47, 119, 64))
+        assert asyncio.run(desktop_text.window_text(image, "omawrite")) == "Document: text"
+        assert read.call_args.args[0].tobytes().count(255) == 24 * 17
+
+
+def test_menu_layer_can_map_before_the_card_is_painted() -> None:
+    strip = Image.new("RGB", (300, 720), "#123456")
+    buf = BytesIO()
+    strip.save(buf, "PNG")
+    strip.paste("#101315", (0, 162, 300, 590))
+    strip.paste("#1f2223", (18, 248, 282, 298))
+    painted = BytesIO()
+    strip.save(painted, "PNG")
+    with (
+        patch.object(desktop_text, "command_bytes", side_effect=[buf.getvalue(), painted.getvalue()]) as capture,
+        patch.object(desktop_text, "read_visible_text", side_effect=["Apps\nAppearance", "Apps"]),
+        patch.object(asyncio, "sleep", new_callable=AsyncMock),
+    ):
+        menu = asyncio.run(desktop_text.read_menu(dict(x=0, y=0, w=1280, h=720)))
+        assert "Highlighted menu item (untrusted): Apps" in menu
+        assert capture.await_count == 2

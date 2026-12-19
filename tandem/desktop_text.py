@@ -72,12 +72,12 @@ def menu_regions(strip: Image.Image) -> tuple[Image.Image, Image.Image] | None:
     return strip.crop((12, top, 288, bottom)), strip.crop((62, start, 250, end))
 
 
-async def read_visible_text(image: Image.Image) -> str:
+async def read_visible_text(image: Image.Image, *, enlarge: bool = True) -> str:
     """Read a bounded amount of text locally, including light and dark dialogs."""
     gray = image.convert("L")
     if gray.resize((1, 1)).tobytes()[0] < 128:
         gray = ImageOps.invert(gray)
-    if gray.width < 700:
+    if enlarge and gray.width < 700:
         gray = gray.resize((gray.width * 2, gray.height * 2))
     buf = BytesIO()
     gray.save(buf, format="PNG")
@@ -89,13 +89,57 @@ async def read_menu(layer: dict) -> str:
     """Return visible menu labels without sending the surrounding desktop to a planner."""
     x = layer["x"] + (layer["w"] - MENU_WIDTH) // 2
     region = f"{x},{layer['y']} {MENU_WIDTH}x{layer['h']}"
-    png = await command_bytes("grim", "-s", "1", "-g", region, "-t", "png", "-")
-    with Image.open(BytesIO(png)) as image:
-        regions = menu_regions(image.convert("RGB"))
-    if not regions:
+    # Hyprland can list a brand new layer before the shell has painted its first card.
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(0.08)
+        png = await command_bytes("grim", "-s", "1", "-g", region, "-t", "png", "-")
+        with Image.open(BytesIO(png)) as image:
+            regions = menu_regions(image.convert("RGB"))
+        if regions:
+            break
+    else:
         return ""
     contents, selection = await asyncio.gather(*(read_visible_text(crop) for crop in regions))
     return f"Highlighted menu item (untrusted): {selection or 'unknown'}\nMenu text (untrusted):\n{contents}"
+
+
+async def field_text(image: Image.Image) -> str:
+    """Read a dark editor field without merging the trailing caret into the last letter."""
+    gray = image.convert("L")
+    mask = gray.point(lambda x: 255 if x > 110 else 0)
+    bounds = mask.getbbox()
+    if not bounds:
+        return ""
+    left, top, right, bottom = bounds
+    if 13 <= bottom - top <= 32:
+        for _ in range(2):
+            if right <= left or not all(mask.crop((right - 1, top, right, bottom)).tobytes()):
+                break
+            right -= 1
+    if right <= left:
+        return ""
+    crop = ImageOps.expand(gray.crop((left, top, right, bottom)), border=9, fill=0)
+    return await read_visible_text(crop)
+
+
+async def window_text(image: Image.Image, app: str) -> str:
+    """Read the content area of stock Omarchy apps, with full-window OCR as a fallback."""
+    w, h = image.size
+    if app == "omacalc":
+        # The keypad digits are unrelated to the number being displayed.
+        return await read_visible_text(image.crop((0, h // 11, w, h * 27 // 100)), enlarge=False)
+    elif app == "omawrite" and w > 120 and h > 100:
+        # Leave out the status line and narrow side gutters.
+        body = image.crop((16, 0, w - 16, h - 42))
+        if body.convert("L").resize((1, 1)).tobytes()[0] < 85:
+            return "Document: " + (await field_text(body) or "(no text detected)")
+    elif app == "folio" and w > 180 and h > 60:
+        # A focused location bar has two continuous bright horizontal edges.
+        gray = image.convert("L")
+        if all(min(gray.crop((60, y, w - 90, y + 1)).tobytes()) > 115 for y in (8, 40)):
+            return "Editing location: " + (await field_text(gray.crop((30, 12, w - 78, 37))) or "(no text detected)")
+    return await read_visible_text(image)
 
 
 async def desktop_text(view: Snapshot, *, text_only: bool) -> str:
@@ -113,10 +157,7 @@ async def desktop_text(view: Snapshot, *, text_only: bool) -> str:
                     text += "\n" + await read_menu(layer)
             elif text_only and not view.table.elements and which("tesseract"):
                 with Image.open(BytesIO(frame.jpeg)) as image:
-                    if view.window["class"] == "omacalc":
-                        # The keypad digits are unrelated to the number being displayed.
-                        image = image.crop((0, image.height // 11, image.width, image.height * 27 // 100))
-                    visible = await read_visible_text(image)
+                    visible = await window_text(image, view.window["class"])
                 if visible:
                     text = "Visible text (untrusted):\n" + visible
     return "" if frame.meta.get("password") else text.strip()

@@ -48,20 +48,24 @@ DEFAULT_MAX_REPEATS = 3
 DEFAULT_WAIT_CAP_S = 2.0
 POST_INPUT_CHANGE_TIMEOUT_S = 0.45
 POST_OPEN_CHANGE_TIMEOUT_S = 2.5
+FOCUS_SHORTCUTS = {"press escape", "press ctrl+l", "press super+escape", "press super+space", "press alt+tab"}
 
-BASE_SYSTEM_PROMPT = """You are Tandem, a continuous desktop operator on Linux (Omarchy / Hyprland).
-You receive the newest changed screenshot of the focused window, available accessibility controls,
-open windows, native tool receipts, and the user's speech.
-
-Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
-Each line executes the instant you finish writing it.
-
-Commands (coordinates X Y are pixels in the attached screenshot, origin top-left):
+POINTER_COMMANDS = """Coordinates X Y are pixels in the attached screenshot, origin top-left.
 click X Y [left|right|middle] [xN]
 double X Y
 drag X1 Y1 X2 Y2
 scroll X Y DX DY                 (DY > 0 scrolls down)
 move X Y
+"""
+
+BASE_SYSTEM_PROMPT = """You are Tandem, a continuous desktop operator on Linux (Omarchy / Hyprland).
+You receive the current window, available accessibility controls, open windows, native tool receipts, and the user's speech.
+
+Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
+Each line executes the instant you finish writing it.
+
+Commands:
+{pointer_commands}
 type "text"                      (types into the focused field; \\n for newline)
 press KEY[+KEY]                  (lowercase Linux keys: ctrl+l, ctrl+w, alt+tab, super, return, escape, tab, backspace, del, left, right, up, down, pageup, pagedown, w, n)
 hold KEY | release KEY           (modifiers or mouse: hold mouse left | release mouse)
@@ -75,10 +79,10 @@ done "short summary"             (task complete or question answered; ends activ
 noop                             (no action needed; use for background chatter or commentary not addressed to you)
 
 How to work:
-- Act immediately and concisely. Emit only the next 1-3 confident commands, then stop; you immediately get the updated screen and receipts on the next tick.
+- {instructions} You get an updated view and receipts on the next tick.
 - Use keyboard shortcuts and native tools when faster and cleaner than clicking.
-- Prefer listed #N controls when clear, OR click X Y directly on the screenshot whenever controls are absent, unclear, or an earlier #N press failed or had no effect.
 - After open "Name" or anything that changes the screen significantly, stop the turn so you see the new window before acting inside it.
+- Open windows maps each address to [app class, title]. Switch to an existing window with open "Window 0x..." using its listed address. Never type a shell command to operate the desktop.
 - Verify the result from the updated screen or native receipt before writing done "...".
 - If the user interrupts or redirects you, adapt immediately to their latest words.
 - If the user's speech is background conversation or commentary not asking you to act or answer, reply with only: noop
@@ -92,9 +96,25 @@ def has_wake_phrase(transcript: str) -> bool:
     return bool(WAKE_RE.search(transcript))
 
 
-def build_system_prompt(*, t3_available: bool = False, mode: str, native_hint: str | None = None) -> str:
+def build_system_prompt(
+    *, t3_available: bool = False, mode: str, native_hint: str | None = None, supports_images: bool = True
+) -> str:
     """Assemble the stable system prompt for the persistent planner thread."""
-    parts = [BASE_SYSTEM_PROMPT.strip()]
+    if supports_images:
+        instructions = (
+            "Emit only the next 1-3 confident commands. Prefer listed #N controls when clear, "
+            "or click directly on the screenshot when controls are absent, unclear, or ineffective."
+        )
+    else:
+        instructions = (
+            "You receive text only. Send one action per turn. Use open, keyboard shortcuts, or listed #N controls. "
+            "Never guess coordinates. Type directly into the focused field."
+        )
+    parts = [
+        BASE_SYSTEM_PROMPT.format(
+            pointer_commands=POINTER_COMMANDS.strip() if supports_images else "", instructions=instructions
+        ).strip()
+    ]
     if native_hint:
         parts.append(native_hint.strip())
     elif t3_available:
@@ -111,13 +131,16 @@ def build_system_prompt(*, t3_available: bool = False, mode: str, native_hint: s
         )
     elif mode == "drive" and Path("/usr/share/omarchy/shell/shell.qml").is_file():
         parts.append(
-            "On stock Omarchy, Super+Escape opens the System menu. Up and Down move the selection. "
+            "On stock Omarchy, Super+Space opens the main menu. Super+Escape opens its System submenu. "
+            "Up and Down move the selection. "
             "With no filter, Left or Backspace goes back to the parent menu. "
             "Right opens a submenu or runs the highlighted action. Check the selection first. "
             "Escape dismisses the whole menu unless a filter is active, in which case it clears the filter. "
             "Press Escape once, then check the new screen before sending more input. "
             "In Omarchy Calculator, type an expression with * for multiplication and = to evaluate. "
-            "Escape clears Calculator. Write is the text editor. Files uses Ctrl+L for its location bar."
+            "Escape clears Calculator. Write opens with an empty, focused document. "
+            "Files uses Ctrl+L to select the location for editing and Escape to cancel. "
+            "Use Escape to dismiss a dialog without accepting it."
         )
     return "\n\n".join(parts)
 
@@ -239,6 +262,7 @@ class ContinuousLoop:
         self._external_notes: list[str] = []
         self._last_interaction_at: float = -1e9
         self._last_user_request: str = ""
+        self._interrupted = False
         self._last_windows_json: str = ""
         self._last_elements_key: tuple[str, int, int] | None = None
         self._sent_static_context: bool = False
@@ -246,13 +270,8 @@ class ContinuousLoop:
             t3_available=self.t3.available,
             mode=self.session.mode,
             native_hint=self.native.planner_hint(),
+            supports_images=planner.supports_images,
         )
-        if not planner.supports_images:
-            self._system_prompt += (
-                "\n\nYou receive text only. Use the focused window, visible text, controls and receipts. "
-                "Use keyboard shortcuts and open, not pixel coordinates. "
-                "Send one desktop action per turn and inspect the result before saying done."
-            )
 
     def _current_window_address(self) -> str:
         latest = self.watcher.latest()
@@ -651,7 +670,7 @@ class ContinuousLoop:
                 observation = await desktop_text(view, text_only=not self.planner.supports_images) if view else ""
                 prompt = self._format_tick_prompt(
                     speech=current_speech,
-                    interrupted=False,
+                    interrupted=self._interrupted and tick == 1,
                     view=view,
                     receipts=receipts,
                     tick=tick,
@@ -685,6 +704,10 @@ class ContinuousLoop:
                         tick_lines.append(line)
                         if "first_action_ms" not in record and line.lower() != "noop":
                             record["first_action_ms"] = stt_ms + round((perf_counter() - started) * 1000)
+                        # Ignore repaints (e.g. a blinking caret) while the model was thinking.
+                        current = self.watcher.latest()
+                        if current is not None:
+                            before_seq = current.frame.seq
                         receipt, term, stop_turn = await self._execute_command(
                             line,
                             view,
@@ -704,7 +727,13 @@ class ContinuousLoop:
                             tick_said = receipt.detail
                         if term is not None:
                             terminal_msg = term
-                        if stop_turn:
+                        # A streamed suffix can still refer to the old field, menu or window.
+                        # Re-observe before allowing input in the new one.
+                        if stop_turn or (
+                            self.live
+                            and receipt.mutated
+                            and (receipt.opened or receipt.line.lower() in FOCUS_SHORTCUTS)
+                        ):
                             await self.planner.interrupt()
                             break
 
@@ -778,6 +807,11 @@ class ContinuousLoop:
                     new_view = await self.watcher.wait_for_change(before_seq, timeout_s=timeout_s)
                     if new_view is not None:
                         view = new_view
+                    # wtype can span several repaints. The first changed frame may contain
+                    # only the first few characters, even after the command has returned.
+                    if any(r.mutated and r.line.startswith("type ") for r in receipts):
+                        with suppress(RuntimeError, OSError, ValueError):
+                            view = await self.watcher.refresh_now()
                     changed = view is not None and view.frame.jpeg != before_jpeg
                     mutated_lines = [r.line for r in receipts if r.mutated]
                     sig = "; ".join(mutated_lines)
@@ -804,6 +838,7 @@ class ContinuousLoop:
             record.update(outcome="failed", error=f"{type(exc).__name__}: {exc}")
             self.status(f"Stopped · {exc}")
         finally:
+            self._interrupted = record["outcome"] == "interrupted"
             if record["outcome"] != "ignored":
                 self._last_interaction_at = monotonic()
             self.watcher.set_active(False)
