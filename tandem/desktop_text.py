@@ -101,7 +101,18 @@ async def read_menu(layer: dict) -> str:
     else:
         return ""
     contents, selection = await asyncio.gather(*(read_visible_text(crop) for crop in regions))
-    return f"Highlighted menu item (untrusted): {selection or 'unknown'}\nMenu text (untrusted):\n{contents}"
+    heading, _, rows = contents.partition("\n")
+    if heading.endswith((".", "…")):
+        title = heading.strip(" ~-—←.…")
+        if title == "Go":
+            title = "Main"
+    else:
+        title, rows = "unknown", contents
+    return (
+        f"Current menu (untrusted): {title}\n"
+        f"Highlighted menu item (untrusted): {selection or 'unknown'}\n"
+        f"Menu text (untrusted):\n{rows}"
+    )
 
 
 async def field_text(image: Image.Image) -> str:

@@ -135,6 +135,9 @@ def build_system_prompt(
             "Up and Down move the selection. "
             "With no filter, Left or Backspace goes back to the parent menu. "
             "Right opens a submenu or runs the highlighted action. Check the selection first. "
+            "When asked to open the highlighted item, use the row selected when the user spoke. "
+            "Once that row becomes the current menu, the new highlight belongs to the submenu. "
+            "Only activate another row if requested. "
             "Escape dismisses the whole menu unless a filter is active, in which case it clears the filter. "
             "Press Escape once, then check the new screen before sending more input. "
             'Use open "Calculator", open "Write" or open "Files" to launch these apps directly. '

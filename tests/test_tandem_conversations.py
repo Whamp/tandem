@@ -12,7 +12,7 @@ from PIL import Image
 from freefall.providers.base import ProviderError
 from freefall.types import Frame
 from tandem.continuous import build_system_prompt
-from tandem.eval.vm import conversation_guest, conversations
+from tandem.eval.vm import conversation_display, conversation_guest, conversations
 from tandem.eval.vm.conversation_display import Screen
 from tandem.eval.vm.conversation_score import read_events, score_request
 from tandem.eval.vm.workflows import WORKFLOW_BY_NAME, Request
@@ -198,6 +198,17 @@ def test_replay_uses_the_active_tile_and_rejects_replaced_pixels(tmp_path: Path)
     image.paste("#7c2846", (10, 10, 175, 190))
     image.save(tmp_path / "00.png")
     assert read_events(tmp_path)[0]["screen"] == Screen("unknown")
+
+
+def test_dialog_requires_the_actual_label_even_if_the_window_title_matches() -> None:
+    image = Image.new("RGB", (500, 360), "white")
+    state = {"class": "zenity", "title": "Tandem notes", "menu": False, "at": [40, 54], "size": [420, 252]}
+    with (
+        patch.object(conversation_display, "read_text", return_value="Tandem notes\nP‘rojecl name\nCancel OK"),
+        patch.object(conversation_display, "field_value", side_effect=["Project name", "Saturn", "Wrong field"]),
+    ):
+        assert conversation_display.read_screen(image, state) == Screen("zenity", "Saturn")
+        assert conversation_display.read_screen(image, state) == conversation_display.UNKNOWN
 
 
 def test_real_provider_requires_live_mode_even_with_no_vm(monkeypatch: pytest.MonkeyPatch) -> None:

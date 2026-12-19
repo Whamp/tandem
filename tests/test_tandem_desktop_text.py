@@ -126,7 +126,17 @@ def test_editor_omits_caret_and_status_but_keeps_the_last_letter() -> None:
         assert read.call_args.args[0].tobytes().count(255) == 24 * 17
 
 
-def test_menu_layer_can_map_before_the_card_is_painted() -> None:
+@pytest.mark.parametrize(
+    "contents,selection,title,item",
+    [
+        ("Go...\nApps\nAppearance", "Appearance", "Main", "Apps"),
+        ("-~ Appearance..\nTheme\nBackground", "Theme", "Appearance", "Background"),
+        ("Apps\nAppearance", "Apps", "unknown", "Apps"),
+    ],
+)
+def test_menu_distinguishes_the_open_menu_from_its_highlight_after_repaint(
+    contents: str, selection: str, title: str, item: str
+) -> None:
     strip = Image.new("RGB", (300, 720), "#123456")
     buf = BytesIO()
     strip.save(buf, "PNG")
@@ -136,11 +146,13 @@ def test_menu_layer_can_map_before_the_card_is_painted() -> None:
     strip.save(painted, "PNG")
     with (
         patch.object(desktop_text, "command_bytes", side_effect=[buf.getvalue(), painted.getvalue()]) as capture,
-        patch.object(desktop_text, "read_visible_text", side_effect=["Apps\nAppearance", "Apps"]),
+        patch.object(desktop_text, "read_visible_text", side_effect=[contents, selection]),
         patch.object(asyncio, "sleep", new_callable=AsyncMock),
     ):
         menu = asyncio.run(desktop_text.read_menu(dict(x=0, y=0, w=1280, h=720)))
-        assert "Highlighted menu item (untrusted): Apps" in menu
+        assert f"Current menu (untrusted): {title}\n" in menu
+        assert f"Highlighted menu item (untrusted): {selection}\n" in menu
+        assert item in menu.split("Menu text (untrusted):\n")[1]
         assert capture.await_count == 2
 
 

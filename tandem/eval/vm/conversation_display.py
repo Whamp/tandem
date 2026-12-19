@@ -93,7 +93,11 @@ def read_screen(image: Image.Image, state: dict) -> Screen:
     elif app == "zenity" and state["title"] in {"Tandem notes", "Preview ready"}:
         labels = read_text(frame)
         if state["title"] in labels:
-            if "Project name" in labels:
+            # Read the label separately. The nearby I-beam confuses page-level OCR.
+            if (
+                state["title"] == "Tandem notes"
+                and field_value(ImageOps.invert(frame.crop((25, 84, 190, 116)))) == "Project name"
+            ):
                 # The centered pointer can be either an arrow or an I-beam.
                 field = ImageOps.invert(frame.crop((42, 122, w - 42, 146)))
                 center = field.width // 2
