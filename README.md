@@ -1,13 +1,13 @@
 # Tandem
 
-An open-source continuous voice-and-screen desktop agent for Linux/Wayland (Hyprland / Omarchy), built as a working fork of [Freefall](https://github.com/walidboulanouar/freefall) (MIT, base commit `4ddb9ab`) with ideas inspired by [localdive](https://github.com/EschatiaLabs/localdive).
+An open-source continuous voice-and-screen desktop agent for Linux/Wayland (Hyprland / Omarchy).
 
-Tandem keeps Freefall's safety gate, executor, confirmation dialogs, and stop control intact while adding a low-latency Linux/Wayland continuous loop, local streaming voice front-end, persistent line-streaming planners, a progressive-disclosure native app hub, and reproducible evaluations.
+Tandem pairs a low-latency Wayland perception loop and local streaming voice front-end with persistent line-streaming planners, a progressive-disclosure native app hub, and reproducible evaluations—all behind a single safety gate, confirmation layer, and stop control.
 
-## What Tandem Adds
+## Architecture
 
 1. **Continuous perception and execution loop**
-   - [tandem/continuous.py](tandem/continuous.py) and [tandem/perception.py](tandem/perception.py): background frame watching and asynchronous accessibility polling pushed into Freefall's `FrameRing` only when pixels or focus change, with a pre-click pixel guard and password-field screenshot withholding.
+   - [tandem/continuous.py](tandem/continuous.py) and [tandem/perception.py](tandem/perception.py): background frame watching and asynchronous accessibility polling pushed into the `FrameRing` only when pixels or focus change, with a pre-click pixel guard and password-field screenshot withholding.
    - [tandem/capture_daemon/](tandem/capture_daemon/): persistent Rust `wlr-screencopy` JPEG capture daemon for Wayland.
    - [tandem/hyprland.py](tandem/hyprland.py): direct Hyprland UNIX socket IPC for low-latency window and workspace queries and actions.
 
@@ -15,7 +15,7 @@ Tandem keeps Freefall's safety gate, executor, confirmation dialogs, and stop co
    - [tandem/speech.py](tandem/speech.py), [tandem/audio_filter.py](tandem/audio_filter.py), [tandem/calibrate.py](tandem/calibrate.py), [tandem/voice.py](tandem/voice.py), and [tandem/VoiceStatus.qml](tandem/VoiceStatus.qml): PipeWire audio capture, 150 Hz high-pass filter, adaptive noise-floor gate, Silero VAD, GPU buffered streaming Parakeet STT, mid-utterance stop detection, guided ambient/voice calibration, and a Quickshell status overlay.
 
 3. **Persistent, prompt-cached line-streaming planners**
-   - [tandem/stream_planner.py](tandem/stream_planner.py), [tandem/pi_planner.py](tandem/pi_planner.py), and [tandem/decisions.py](tandem/decisions.py): persistent Codex `app-server`, `pi --mode rpc`, and OpenAI-compatible/DeepSeek planners that stream Freefall command lines token-by-token so each line executes as soon as its newline arrives.
+   - [tandem/stream_planner.py](tandem/stream_planner.py), [tandem/pi_planner.py](tandem/pi_planner.py), and [tandem/decisions.py](tandem/decisions.py): persistent Codex `app-server`, `pi --mode rpc`, and OpenAI-compatible/DeepSeek planners that stream command lines token-by-token so each line executes as soon as its newline arrives.
 
 4. **Progressive-disclosure Native App Hub and onboarding**
    - [tandem/native_hub.py](tandem/native_hub.py), [tandem/mcp_client.py](tandem/mcp_client.py), and [tandem/onboard.py](tandem/onboard.py): exposes a compact 1-line-per-app catalog in the planner prompt instead of dumping raw MCP schemas, loads command cards on demand via `native "help <app>"`, binds opaque handles (`T1`, `D1`, `E1`, `M1`, `S1`, `G1`, `B1`), supports persistent stdio and OAuth 2.1 Streamable HTTP MCP servers, and provides read-only 4-layer discovery via `tandem onboard --scan`.
@@ -27,7 +27,7 @@ Tandem keeps Freefall's safety gate, executor, confirmation dialogs, and stop co
 ## Safety Guarantees
 
 - **Dry run is the default:** live input requires passing `--live` explicitly.
-- **Single safety boundary:** every action—including native app commands—goes through Freefall's `SafetyGate`, confirmation prompts, executor, and `KillSwitch`.
+- **Single safety boundary:** every action—including native app commands—goes through the `SafetyGate`, confirmation prompts, executor, and `KillSwitch`.
 - **Fail-closed native permissions:** read-only discovery and local media controls can run directly, state-changing or outbound actions require confirmation, and unknown verbs are denied.
 - **Picker confidence never bypasses safety:** high selection confidence only means "this is the control named," never "this action is safe."
 - **Sensitive screen protection:** password fields withhold screenshots from planners and skip password control labels.
@@ -123,10 +123,6 @@ Machine-local paths and calendar settings live outside Git at `~/.config/tandem/
 - [Milestone 2: action verification](tandem/MILESTONE-2.md)
 - [Agent and fork guidelines](AGENTS.md)
 
-## Attribution and License
+## Credits and License
 
-Tandem is licensed under the [MIT License](LICENSE), inheriting the license of upstream [Freefall](https://github.com/walidboulanouar/freefall) (`4ddb9ab`, Copyright (c) 2026 Freefall contributors).
-
-Control-selection ideas are inspired by [localdive](https://github.com/EschatiaLabs/localdive) (Apache-2.0) and reimplemented cleanly without copying its source code.
-
-For upstream Freefall's macOS/Windows documentation and release instructions, see commit `4ddb9ab` on the `upstream` remote (`https://github.com/walidboulanouar/freefall`).
+Tandem is licensed under the [MIT License](LICENSE). It was originally built on top of [Freefall](https://github.com/walidboulanouar/freefall) (MIT, Copyright (c) 2026 Freefall contributors), and its control-selection ideas were inspired by [localdive](https://github.com/EschatiaLabs/localdive) (Apache-2.0, reimplemented without copying source code).
