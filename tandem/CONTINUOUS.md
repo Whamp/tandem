@@ -22,13 +22,12 @@ fragmented turn-based router and per-request cold planner sessions.
    and finalization decodes only the trailing tail (~70 ms).
 
 3. **Persistent, prompt-cached line-streaming planner ([stream_planner.py](stream_planner.py)):**
-   `PersistentTerraSession` keeps one locked-down Codex `app-server` thread open
-   across turns (`gpt-6.1-terra`, `serviceTier="fast"`, `effort="low"`,
-   `dynamicTools=[]`, all MCP servers and shell tools disabled and verified).
-   Prompt caching stays above 90% across ticks, unchanged screenshots are
-   omitted on follow-up ticks, and `item/agentMessage/delta` streams Freefall
-   command lines token-by-token so each line executes the moment its newline
-   arrives.
+   Terra runs through Pi RPC at low thinking by default. The process keeps
+   conversation history and skips unchanged screenshots. Use
+   `--terra-transport codex` for the earlier Codex app-server session.
+   DeepSeek accepts screenshots with `--vision`. It receives the current
+   eligible frame every turn because its replayed history contains only text.
+   All routes stream commands through the same execution loop.
 
 4. **Unified execution loop ([continuous.py](continuous.py)):**
    `ContinuousLoop` executes every streamed command through Freefall's real

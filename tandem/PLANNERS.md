@@ -70,7 +70,7 @@ still refer to Gemini. Neither experiment falls back to Gemini.
 
 Both models received the same task prompts. The [adapter](eval/planner.py)
 requires an explicit effort. Go gets `reasoning_effort` with each request through
-Agent Vault. Terra gets `effort` on each Codex turn in a fresh ephemeral thread
+Agent Vault. In this historical run Terra received `effort` on each Codex turn in a fresh ephemeral thread
 with the Freefall command tool removed. The client process stays warm.
 [Offline tests](../tests/test_tandem_planner.py) inspect the outgoing requests.
 We measured the requested setting. Neither service independently attested
@@ -152,8 +152,8 @@ agent-vault-run .venv/bin/python -m tandem.eval.desktop --effort low --collect /
 
 ## Comparing planner inputs
 
-The Terra desktop eval uses Codex app-server. Its reported input includes
-session context beyond the task prompt. To measure the same desktop cases
+The original Terra desktop eval used Codex app-server. Its reported input included
+session context beyond the task prompt. New desktop, VM and continuous voice runs default to Pi. Use `--terra-transport codex` in continuous voice mode to select the earlier transport. To measure the same desktop cases
 through Pi with the OpenAI subscription, sign in to Pi and run the following
 outside the API proxy. This starts a fresh Pi RPC session per case, with
 low thinking and no tools or project context files.
@@ -180,3 +180,47 @@ Jev requests, and totals for the utterance. Read local files with
 the provider did not report a count. A trailing plus marks a partial sum.
 Cached input is part of input and reasoning is part of output. Do not add
 these subsets again. Interrupted requests can lack final usage.
+
+## Omarchy vision replay
+
+Each route got the same 15 screenshots from an isolated VM, twice.
+Each pass asks for 15 visual readings and seven click coordinates.
+The [runner](eval/vision.py) checks the visible label or whether the point
+falls inside the requested control. Each sequence starts a new session.
+The next frame is fixed even on a miss. No clicks are executed. This tests
+perception and targeting, not end-to-end task completion.
+
+Run Pi outside the proxy. The other routes use Agent Vault. All request low reasoning.
+
+```sh
+.venv/bin/python -m tandem.eval.vision pi pi.jsonl --repeat 2
+for route in go go-fast standard flex ultrafast; do
+    agent-vault-run .venv/bin/python -m tandem.eval.vision "$route" "$route.jsonl" --repeat 2
+done
+```
+
+For dry-run voice use `scripts/tandem on --planner go --go-fast --vision`
+or `scripts/tandem on --planner fireworks --vision`. Both send screenshots
+to the selected provider. Without `--vision` DeepSeek remains text-only.
+Fireworks uses Ultra-fast in voice mode. Standard and Flex are eval options.
+The pilot hit the 400-token limit before some DeepSeek replies. The runs
+below reserve 4,096 output tokens including reasoning.
+
+Latency includes session startup and completion of the streamed answer.
+The routes ran concurrently. The 95th percentile uses nearest rank.
+Token totals include cached input and reasoning where reported.
+Pi reuses earlier images and sent 36 frames. DeepSeek received 44 frames
+and retained only text history. Pi did not report a reasoning breakdown.
+
+| Completed run | Correct | Median ms | P95 ms | Input | Cached | Output |
+|---|---:|---:|---:|---:|---:|---:|
+| go-fast | 44 / 44 | 621.0 | 1309 | 23390 | 7296 | 7494 |
+| ultrafast | 44 / 44 | 628.5 | 836 | 23390 | 2626 | 5928 |
+| standard | 44 / 44 | 1123.0 | 1728 | 23390 | 2840 | 5905 |
+| pi | 44 / 44 | 1439.5 | 2127 | 92794 | 54360 | 248 |
+| go | 44 / 44 | 1439.5 | 5418 | 23390 | 7680 | 9789 |
+| flex | 44 / 44 | 1712.5 | 4183 | 23390 | 2370 | 7872 |
+
+[Completed runs](eval/replays/vision/results.jsonl) include a full Flex retry.
+The [first Flex attempt](eval/replays/vision/flex-partial.jsonl) missed the
+Screensaver row and timed out on request 18 after 16 correct responses.

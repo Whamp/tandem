@@ -14,7 +14,7 @@ from time import perf_counter
 import httpx
 from PIL import Image
 
-from freefall.providers import chatgpt
+from tandem.pi_planner import PiRpcPlanner
 from freefall.providers.base import ProviderError
 from tandem.desktop import GoPlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
@@ -24,7 +24,7 @@ from tandem.eval.vm.host import guest_session, read_display, record_environment,
 from tandem.eval.vm.protocol import read_message, send_message
 from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, screen_route
 from tandem.usage import totals
-from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner, TurnMetrics
+from tandem.stream_planner import LoopPlanner, StatelessStreamPlanner, TurnMetrics
 
 MODELS = {"scripted": "scripted", "go": DEEPSEEK, "terra": TERRA}
 DESKTOP = """
@@ -37,7 +37,7 @@ Calculator is installed. Verify the result before saying done.
 def create_planner(name: str, workdir: str) -> LoopPlanner | None:
     """Keep credentials, provider transport and fresh conversation state on the host."""
     if name == "terra":
-        return PersistentTerraSession(model=TERRA, codex_bin=chatgpt.find_codex(), workdir=workdir, service_tier=None)
+        return PiRpcPlanner(model=f"openai/{TERRA}", thinking="low", cwd=workdir)
     if name == "go":
         return StatelessStreamPlanner(GoPlanner())
     return None
@@ -126,8 +126,8 @@ async def exercise_task(output: Path, task: PlannerTask, name: str, live: bool) 
             with guest_session(output) as (events, qmp):
                 return await run_trial(output, task, request, events, qmp, planner)
         finally:
-            if name == "terra":
-                await chatgpt.close_all()
+            if isinstance(planner, PiRpcPlanner):
+                await planner.close()
 
 
 def replay_trial(output: Path, task: PlannerTask, name: str, live: bool) -> tuple[list[dict], list[Display]]:

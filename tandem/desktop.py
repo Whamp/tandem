@@ -35,8 +35,9 @@ Prefer a searchable overview when asked to show a list. Ask if the target is amb
 class GoPlanner(OpenAICompatibleProvider):
     supports_images = False
 
-    def __init__(self):
-        super().__init__(DEEPSEEK, None, GO_URL.removesuffix("/chat/completions"), reasoning_effort="low")
+    def __init__(self, *, model=DEEPSEEK, vision=False):
+        self.supports_images = vision
+        super().__init__(model, None, GO_URL.removesuffix("/chat/completions"), reasoning_effort="low")
 
         self.session_id = uuid4().hex
 
@@ -44,7 +45,11 @@ class GoPlanner(OpenAICompatibleProvider):
         return {**super().headers(), "x-opencode-session": self.session_id}
 
     def payload(self, messages, images, max_tokens):
-        return super().payload(messages, (), max_tokens)
+        return super().payload(
+            messages,
+            images if self.supports_images else (),
+            max(max_tokens, 4096) if self.supports_images else max_tokens,
+        )
 
 
 class OmarchyClient:

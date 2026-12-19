@@ -9,10 +9,10 @@ BASE_URL = "https://api.fireworks.ai/inference/v1"
 
 
 class FireworksPlanner(OpenAICompatibleProvider):
-    def __init__(self, *, vision=False):
+    def __init__(self, *, vision=False, model=f"accounts/fireworks/routers/{FIREWORKS}"):
         self.supports_images = vision
         super().__init__(
-            f"accounts/fireworks/routers/{FIREWORKS}",
+            model,
             os.getenv("FIREWORKS_NEXUS_API_KEY"),
             BASE_URL,
             reasoning_effort="low",

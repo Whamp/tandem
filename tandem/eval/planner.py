@@ -9,6 +9,7 @@ from freefall.providers import chatgpt
 from freefall.types import Message
 from tandem.eval.traces import recording
 from tandem.fireworks import FIREWORKS, FireworksPlanner
+from tandem.pi_planner import PiRpcPlanner
 from tandem.usage import api_usage, token_counts
 
 DEEPSEEK = "deepseek-v4.1-flash"
@@ -35,7 +36,7 @@ async def plan(
     *,
     effort: str,
     model: str = DEEPSEEK,
-    terra: Terra | None = None,
+    terra: Terra | PiRpcPlanner | None = None,
     session: str | None = None,
     usage: dict | None = None,
 ) -> str:
@@ -50,11 +51,19 @@ async def plan(
 
 
 async def request_plan(
-    prompt: str, effort: str, model: str, terra: Terra | None, session: str | None, usage: dict
+    prompt: str, effort: str, model: str, terra: Terra | PiRpcPlanner | None, session: str | None, usage: dict
 ) -> str:
     if model not in EFFORTS or effort not in EFFORTS[model]:
         raise ValueError("Unsupported planner or effort")
     if model == TERRA:
+        if isinstance(terra, PiRpcPlanner):
+            if terra.model != f"openai/{TERRA}" or terra.thinking != effort:
+                raise ValueError("Expected a matching Pi client")
+            terra.reset()
+            lines = terra.stream_turn(prompt, system_prompt="Return only the requested JSON.")
+            answer = "\n".join([line async for line in lines])
+            usage.update(token_counts(terra.last_metrics))
+            return answer
         if terra is None or terra.model != TERRA or terra.effort != effort:
             raise ValueError("Expected a matching Terra client")
         answer = "".join([chunk async for chunk in terra.stream([Message("user", prompt)])]).strip()

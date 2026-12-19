@@ -16,7 +16,7 @@ from time import perf_counter
 
 import httpx
 
-from freefall.providers import chatgpt
+from tandem.pi_planner import PiRpcPlanner
 from freefall.providers.base import ProviderError
 from freefall.types import Frame
 from tandem.eval.vm.boot import check_host
@@ -169,8 +169,8 @@ async def run_workflow(output: Path, workflow: Workflow, name: str, live: bool, 
                     raise RuntimeError("Guest did not finish the conversation")
         finally:
             await stream.close_turn()
-            if name == "terra":
-                await chatgpt.close_all()
+            if isinstance(planner, PiRpcPlanner):
+                await planner.close()
 
 
 def evaluate(output: Path, *, replay: bool) -> list[dict]:

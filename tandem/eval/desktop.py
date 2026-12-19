@@ -9,8 +9,8 @@ from statistics import median
 from time import perf_counter
 from typing import Any
 
-from freefall.providers import chatgpt
-from tandem.eval.planner import DEEPSEEK, EFFORTS, TERRA, Terra, plan
+from tandem.pi_planner import PiRpcPlanner
+from tandem.eval.planner import DEEPSEEK, EFFORTS, TERRA, plan
 
 DATA = Path(__file__).with_name("replays")
 
@@ -58,7 +58,7 @@ async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, s
         terra = None
         try:
             if model == TERRA:
-                terra = Terra(TERRA, effort=effort, codex_bin=chatgpt.find_codex(), workdir=workdir)
+                terra = PiRpcPlanner(model=f"openai/{TERRA}", thinking=effort, cwd=workdir)
                 await terra.warm()
             if prompts is None:
                 prompts = {name: p for name, (p, _) in cases().items()}
@@ -77,7 +77,7 @@ async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, s
                 print(json.dumps(row), file=log, flush=True)
         finally:
             if terra:
-                await chatgpt.close_all()
+                await terra.close()
 
 
 if __name__ == "__main__":

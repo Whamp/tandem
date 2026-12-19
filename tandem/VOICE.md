@@ -71,7 +71,7 @@ microphone is on. Unmatched speech goes to Jev, including ambient speech.
 Terra receives the focused window image, controls, window titles, app names,
 previous request and current request. DeepSeek gets text by default. That
 can include text read locally from the focused window when accessible
-controls are missing. With `--planner fireworks --vision`, Fireworks
+controls are missing. With `--vision`, the selected DeepSeek provider
 also receives the current eligible screenshot on every planning turn,
 even if unchanged. A fresh session can include up to three earlier
 screenshots. Planners can receive visible Omarchy menu labels. Jev can
@@ -242,8 +242,8 @@ request, and noise can delay it. The session loads the same GGUF file as
 Handy once via transcribe.cpp. It never pastes via the clipboard.
 
 Use `scripts/tandem on --planner go` for DeepSeek on OpenCode Go via
-Agent Vault, or `scripts/tandem on --planner terra` for Terra on the Codex
-subscription. Both use low effort. Both need Agent Vault for Jev.
+Agent Vault, or `scripts/tandem on --planner terra` for Terra through Pi on the OpenAI
+subscription. Use `--terra-transport codex` for Codex app-server. The legacy loop still uses Codex. Both use low effort. Both need Agent Vault for Jev.
 The command line defaults to dry run and local matching only. Add
 `--live` explicitly to act and `--ask-drive` to offer keyboard and pointer
 access. Drive uses Zenity for approval, wtype for typing and most keys,

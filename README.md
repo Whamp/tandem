@@ -74,10 +74,12 @@ scripts/tandem calibrate
 ### 4. Run Tandem
 
 ```sh
-# Dry-run preview (default; does not send input)
+# Terra uses Pi RPC with low thinking. Sign in with pi auth login openai first.
 scripts/tandem on --planner terra
 # Alternatively, use Fireworks Nexus with low reasoning effort in dry run.
 scripts/tandem on --planner fireworks
+# Share eligible screenshots with OpenCode Go Flash Fast in dry run.
+scripts/tandem on --planner go --go-fast --vision
 
 # Live mode with confirmation-gated keyboard/pointer Drive consent
 scripts/tandem on --live --planner terra --ask-drive

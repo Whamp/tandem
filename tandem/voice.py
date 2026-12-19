@@ -145,7 +145,7 @@ class VoiceSession:
         self.loop_planner = loop_planner
         self.status = status
         self.names = app_names()
-        self.service = DecisionService(proxied=planner in (DEEPSEEK, FIREWORKS))
+        self.service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast", FIREWORKS))
         self.drive = False
         self.previous = ""
         self.queue_ms = 0
@@ -475,8 +475,11 @@ async def run_voice(args: argparse.Namespace) -> None:
         terra = None
         loop_planner: LoopPlanner | None = None
         use_continuous = args.planner != "local" and not getattr(args, "legacy_loop", False)
+        go_model = DEEPSEEK + "-fast" if getattr(args, "go_fast", False) else DEEPSEEK
         if args.planner == "terra":
-            if use_continuous:
+            if use_continuous and getattr(args, "terra_transport", "pi") == "pi":
+                loop_planner = PiRpcPlanner(model=f"openai/{TERRA}", thinking=getattr(args, "effort", "low"), cwd=work)
+            elif use_continuous:
                 tier = (
                     None
                     if getattr(args, "service_tier", "fast") == "default"
@@ -494,7 +497,7 @@ async def run_voice(args: argparse.Namespace) -> None:
                     TERRA, effort=getattr(args, "effort", "low"), codex_bin=chatgpt.find_codex(), workdir=work
                 )
         elif args.planner == "go" and use_continuous:
-            loop_planner = StatelessStreamPlanner(GoPlanner())
+            loop_planner = StatelessStreamPlanner(GoPlanner(model=go_model, vision=getattr(args, "vision", False)))
         elif args.planner == "fireworks" and use_continuous:
             loop_planner = StatelessStreamPlanner(FireworksPlanner(vision=getattr(args, "vision", False)))
         elif args.planner == "pi":
@@ -506,7 +509,7 @@ async def run_voice(args: argparse.Namespace) -> None:
         planner = {
             "local": "",
             "terra": TERRA,
-            "go": DEEPSEEK,
+            "go": go_model,
             "fireworks": FIREWORKS,
             "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL),
         }[args.planner]
@@ -634,6 +637,7 @@ def main() -> None:
         default="low",
         help="Planner reasoning effort (default: low)",
     )
+    parser.add_argument("--terra-transport", choices=["pi", "codex"], default="pi", help="Continuous Terra transport")
     parser.add_argument(
         "--service-tier",
         default="fast",
@@ -648,12 +652,15 @@ def main() -> None:
         "--ask-drive", action="store_true", help="Ask to enable foreground keyboard and pointer control"
     )
     parser.add_argument("--notify", action="store_true", help="Show the listening indicator")
+    parser.add_argument("--go-fast", action="store_true", help="Use OpenCode Go Flash Fast")
     parser.add_argument(
-        "--vision", action="store_true", help="Send focused-window screenshots to Fireworks on each planning turn"
+        "--vision", action="store_true", help="Send focused-window screenshots to the selected DeepSeek provider"
     )
     args = parser.parse_args()
-    if args.vision and (args.planner != "fireworks" or args.legacy_loop):
-        parser.error("--vision requires the continuous Fireworks planner")
+    if args.go_fast and (args.planner != "go" or args.legacy_loop):
+        parser.error("--go-fast requires the continuous Go planner")
+    if args.vision and (args.planner not in ("fireworks", "go") or args.legacy_loop):
+        parser.error("--vision requires continuous Fireworks or Go")
     if args.planner == "fireworks" and args.effort != "low":
         parser.error("Fireworks uses low reasoning effort")
     try:
