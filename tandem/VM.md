@@ -85,8 +85,10 @@ agent-vault-run .venv/bin/python -m tandem.eval.vm.compare --live --planner go -
 Use `--task recovery --task appearance` to restrict a run. The comparison
 requires the same tasks in the same order, repetition count, mode, kernel
 and package versions. Use `--output DIR` to change the parent directory.
-A failed task does not prevent the remaining trials from running. Failures
-and policy blocks produce a nonzero exit status. A setup error stops the run.
+A failed task does not prevent the remaining trials from running. If a
+provider stream fails, the host discards the partial reply and records
+the error class. Failures and policy blocks produce a nonzero exit status.
+A setup error stops the run.
 
 | Task | Required evidence in order |
 | --- | --- |
@@ -126,9 +128,12 @@ the active window and menu layer reported by Hyprland. The [scorer](eval/vm/task
 collapses consecutive observations of the same screen. It accepts different
 commands that achieve the correct route. An early `done`, a missing screen,
 a denied command or an unexplained execution error cannot pass. The host
-also matches each posted action to its preceding screen. An input after the
-requested result sets `goal_reached` and `extra_inputs`, and fails the trial.
-Waits and completion messages do not count as input.
+also matches each executed command to its preceding screen and its receipt.
+It parses the consumed lines with Freefall's command parser. After a focus
+refusal or `done`, any unread part of a reply stays in the log and does
+not count as input. A missing receipt or misplaced checkpoint fails the
+trial. An input after the requested result sets `goal_reached` and
+`extra_inputs`, and fails the trial. Waits do not count as input.
 
 ### Read a trial
 

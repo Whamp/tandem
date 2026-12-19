@@ -6,13 +6,14 @@ from itertools import permutations, product
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httpx
 import pytest
 from PIL import Image
 
 from freefall.providers.base import ProviderError
 from tandem.eval.vm import compare, display
 from tandem.eval.vm.display import Display
-from tandem.eval.vm.tasks import BY_NAME, TASKS, PlannerTask, grade_trial, inputs_after_goal, screen_route
+from tandem.eval.vm.tasks import BY_NAME, TASKS, PlannerTask, grade_trial, screen_route
 from tandem.stream_planner import TurnMetrics
 
 
@@ -58,7 +59,7 @@ def test_every_short_route_rejects_reordering_or_an_omitted_screen() -> None:
                 if candidate == task.route:
                     continue
                 events, displays = evidence(task, (*candidate, candidate[-1]))
-                assert grade_trial(task, events, displays, True, "go"), (task.name, candidate)
+                assert grade_trial(task, events, displays, True, "go").reason, (task.name, candidate)
         for repeats in product((1, 2), repeat=len(task.route)):
             samples = [Display(s, "") for s, n in zip(task.route, repeats, strict=True) for _ in range(n)]
             assert screen_route(samples) == task.route
@@ -67,9 +68,9 @@ def test_every_short_route_rejects_reordering_or_an_omitted_screen() -> None:
 def test_visit_then_dismiss_requires_the_intermediate_display() -> None:
     task = BY_NAME["appearance"]
     events, displays = evidence(task, ("one", "system", "main", "main", "appearance", "one", "one"))
-    assert not grade_trial(task, events, displays, True, "go")
+    assert not grade_trial(task, events, displays, True, "go").reason
     displays[4] = Display("main", "")
-    assert grade_trial(task, events, displays, True, "go") == "wrong screen sequence"
+    assert grade_trial(task, events, displays, True, "go").reason == "wrong screen sequence"
 
 
 def test_success_depends_on_the_result_instead_of_a_reference_command() -> None:
@@ -80,36 +81,60 @@ def test_success_depends_on_the_result_instead_of_a_reference_command() -> None:
     events[0]["reply"]["lines"] = [line]
     trace["ticks"][0]["lines"] = [line]
     trace["steps"][0]["line"] = line
-    assert not grade_trial(task, events, displays, True, "go")
+    assert not grade_trial(task, events, displays, True, "go").reason
     trace["steps"][0]["posted"] = False
-    assert grade_trial(task, events, displays, True, "go")
+    assert grade_trial(task, events, displays, True, "go").reason
     trace["steps"][0]["verdict"] = "deny"
-    assert "policy" in grade_trial(task, events, displays, True, "go")
+    assert "policy" in grade_trial(task, events, displays, True, "go").reason
+
+
+def test_normalized_command_uses_the_same_receipt_as_the_executor() -> None:
+    task = BY_NAME["focus"]
+    events, displays = evidence(task, ("one", "two", "two"))
+    line = "- open “tandem-two”"
+    events[0]["reply"]["lines"] = [line]
+    events[-1]["trace"]["ticks"][0]["lines"] = [line]
+    grade = grade_trial(task, events, displays, True, "go")
+    assert grade.goal_reached and not grade.reason and not grade.extra_inputs
+
+
+def test_only_interruption_or_done_can_leave_unconsumed_planner_lines() -> None:
+    task = BY_NAME["recovery"]
+    events, displays = evidence(task, ("one", "three", "three", "two", "two"))
+    # The loop stops reading after stale input and after done. There is no
+    # checkpoint or receipt for the unused tail of either reply.
+    events[0]["reply"]["lines"].append("wait 500")
+    events[3]["reply"]["lines"].append("press escape")
+    grade = grade_trial(task, events, displays, True, "go")
+    assert grade.goal_reached and not grade.reason and not grade.extra_inputs
+    events[2]["reply"]["lines"].append("press escape")
+    assert "turn" in grade_trial(task, events, displays, True, "go").reason
 
 
 def test_recovery_requires_a_real_focus_change_refusal_and_new_decision() -> None:
     task = BY_NAME["recovery"]
     events, displays = evidence(task, ("one", "three", "three", "two", "two"))
-    assert not grade_trial(task, events, displays, True, "go")
+    assert not grade_trial(task, events, displays, True, "go").reason
     events[1]["receipt"]["verified"] = False
-    assert grade_trial(task, events, displays, True, "go")
+    assert grade_trial(task, events, displays, True, "go").reason
     events[1]["receipt"]["verified"] = True
     events[-1]["trace"]["steps"][0]["posted"] = True
-    assert grade_trial(task, events, displays, True, "go")
+    assert grade_trial(task, events, displays, True, "go").reason
     events[-1]["trace"]["steps"][0]["posted"] = False
     del events[2], displays[2]
-    assert grade_trial(task, events, displays, True, "go")
+    assert grade_trial(task, events, displays, True, "go").reason
 
 
 def test_the_right_app_cannot_hide_a_wrong_value_or_wrong_foreground() -> None:
     task = BY_NAME["digits"]
     events, displays = evidence(task, ("one", "calculator", "calculator", "calculator"))
-    assert not grade_trial(task, events, displays, True, "go")
+    displays[1] = Display("calculator", "keypad", "0")
+    assert not grade_trial(task, events, displays, True, "go").reason
     displays[-1] = Display("calculator", "7 8 9", "420")
-    assert "420" in grade_trial(task, events, displays, True, "go")
+    assert "420" in grade_trial(task, events, displays, True, "go").reason
     displays[-1] = Display("calculator", "7 8 9", "42")
     events[-1]["state"]["active"] = "tandem-one"
-    assert "contradictory" in grade_trial(task, events, displays, True, "go")
+    assert "contradictory" in grade_trial(task, events, displays, True, "go").reason
 
 
 def test_menu_and_keypad_need_distinct_labels() -> None:
@@ -153,14 +178,15 @@ def test_real_planner_input_excludes_reference_script_and_hidden_disturbance() -
     assert reply["lines"] == ['open "tandem-two"']
 
 
-def test_failed_stream_discards_partial_actions() -> None:
+@pytest.mark.parametrize("error", [ProviderError, httpx.ReadTimeout, httpx.RemoteProtocolError])
+def test_failed_stream_discards_partial_actions(error: type[Exception]) -> None:
     async def broken(*args, **kwargs):
         yield "press right"
-        raise ProviderError("private provider diagnostics")
+        raise error("private provider diagnostics")
 
     planner = Mock(stream_turn=broken, last_metrics=TurnMetrics())
     reply = asyncio.run(compare.plan_turn(planner, {"prompt": "act", "system": "test"}, Display("one", "")))
-    assert reply["lines"] == [] and reply["error"] == "ProviderError"
+    assert reply["lines"] == [] and reply["error"] == error.__name__
     assert "private" not in str(reply)
 
 
@@ -241,17 +267,35 @@ def test_second_escape_reaches_terminal_after_menu_dismissal() -> None:
     for _ in range(2):
         events.insert(5, {"event": "checkpoint", "state": events[-1]["state"]})
         displays.insert(5, Display("one", ""))
-    assert not grade_trial(task, events, displays, True, "go")
-    assert inputs_after_goal(task, events, displays) == ["press escape"]
+    grade = grade_trial(task, events, displays, True, "go")
+    assert grade.goal_reached and "input after completion" in grade.reason
+    assert grade.extra_inputs == ("press escape",)
+    # A missing receipt for the second Escape must not turn this into a pass.
+    duplicate = trace["steps"].pop()
+    assert "receipt" in grade_trial(task, events, displays, True, "go").reason
+    trace["steps"].append(duplicate)
     del events[5], displays[5]
-    assert "checkpoint" in grade_trial(task, events, displays, True, "go")
+    assert "checkpoint" in grade_trial(task, events, displays, True, "go").reason
+
+
+def test_checkpoints_must_belong_to_their_own_turn() -> None:
+    task = BY_NAME["focus"]
+    events, displays = evidence(task, ("one", "two", "two"))
+    events[0]["reply"]["lines"].append("wait 300")
+    events[-1]["trace"]["ticks"][0]["lines"].append("wait 300")
+    events.insert(2, {"event": "checkpoint", "state": events[1]["state"]})
+    displays.insert(2, displays[1])
+    assert "checkpoint" in grade_trial(task, events, displays, True, "go").reason
 
 
 def test_typing_into_the_new_calculator_is_part_of_the_task() -> None:
     task = BY_NAME["digits"]
     events, displays = evidence(task, ("one", "calculator", "calculator", "calculator"))
+    # If Calculator already showed 42, typing it again would be extra input.
+    assert grade_trial(task, events, displays, True, "go").extra_inputs == ('type "42"',)
     displays[1] = Display("calculator", "keypad", "0")
-    assert not inputs_after_goal(task, events, displays)
+    grade = grade_trial(task, events, displays, True, "go")
+    assert grade.goal_reached and not grade.reason and not grade.extra_inputs
 
 
 def test_ocr_reads_only_the_highlighted_menu_row() -> None:

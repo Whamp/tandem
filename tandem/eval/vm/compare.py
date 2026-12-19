@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter
 
+import httpx
 from PIL import Image
 
 from freefall.providers import chatgpt
@@ -21,7 +22,7 @@ from tandem.eval.vm.boot import check_host
 from tandem.eval.vm.display import Display, highlighted_menu_row, observe_display
 from tandem.eval.vm.host import guest_session, read_display, record_environment, sample_workspace
 from tandem.eval.vm.protocol import read_message, send_message
-from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, inputs_after_goal, screen_route
+from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, screen_route
 from tandem.stream_planner import LoopPlanner, PersistentTerraSession, StatelessStreamPlanner, TurnMetrics
 
 MODELS = {"scripted": "scripted", "go": DEEPSEEK, "terra": TERRA}
@@ -52,7 +53,7 @@ async def plan_turn(planner: LoopPlanner, event: dict, display: Display) -> dict
             reply["lines"] = [
                 line async for line in planner.stream_turn(event["prompt"], system_prompt=event["system"])
             ]
-    except (ProviderError, OSError) as exc:
+    except (ProviderError, OSError, httpx.HTTPError) as exc:
         # Never execute a partial reply or copy provider diagnostics into the guest.
         reply.update(lines=[], error=type(exc).__name__)
     reply.update(metrics=asdict(planner.last_metrics), elapsed_ms=round(1000 * (perf_counter() - start)))
@@ -153,11 +154,7 @@ def evaluate_run(output: Path, *, replay: bool) -> list[dict]:
                 events, displays = replay_trial(folder, task, name, live)
             else:
                 events, displays = asyncio.run(exercise_task(folder, task, name, live))
-            reason = grade_trial(task, events, displays, live, name)
-            reached = live and not reason
-            extra = inputs_after_goal(task, events, displays) if reached else []
-            if extra:
-                reason = "input after completion: " + ", ".join(extra)
+            grade = grade_trial(task, events, displays, live, name)
             plans = [event["reply"] for event in events if event["event"] == "plan"]
             elapsed = sum(plan["elapsed_ms"] for plan in plans)
             route = screen_route(displays)
@@ -168,18 +165,18 @@ def evaluate_run(output: Path, *, replay: bool) -> list[dict]:
                 dict(
                     trial=trial,
                     task=key,
-                    passed=not reason,
-                    goal_reached=reached,
-                    extra_inputs=extra,
+                    passed=not grade.reason,
+                    goal_reached=grade.goal_reached,
+                    extra_inputs=list(grade.extra_inputs),
                     blocked=blocked,
-                    reason=reason,
+                    reason=grade.reason,
                     route=route,
                     turns=len(plans),
                     planner_ms=elapsed,
                 )
             )
-            status = "BLOCKED" if blocked else "FAIL" if reason else "PASS"
-            print(folder.name, status, " → ".join(route), reason, flush=True)
+            status = "BLOCKED" if blocked else "FAIL" if grade.reason else "PASS"
+            print(folder.name, status, " → ".join(route), grade.reason, flush=True)
     passed = sum(1 for row in rows if row["passed"])
     print(f"{info['model']}  {passed}/{len(rows)} passed  {output}", flush=True)
     if not replay:

@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from itertools import groupby
 
+from freefall.commands import MUTATING, Command, parse_line
 from tandem.eval.vm.display import Display
 
 
@@ -61,64 +62,78 @@ def screen_route(displays: list[Display]) -> tuple[str, ...]:
     return tuple(name for name, _ in groupby(display.screen for display in displays))
 
 
-def inputs_after_goal(task: PlannerTask, events: list[dict], displays: list[Display]) -> list[str]:
-    """Find actions sent after success, even within a single multi-command reply.
+def input_frames(events: list[dict]) -> list[tuple[int, str]]:
+    """Pair each consumed desktop input with the screen preceding it.
 
-    A plan frame precedes its first line. Each later line has a checkpoint.
-    Wait and done have no action receipt. Only count inputs actually posted.
+    The first line uses the plan frame. Each later line uses its checkpoint.
+    The loop can stop reading a reply early after a focus refusal or done.
     """
-    receipts = iter(events[-1]["trace"]["steps"])
-    receipt = next(receipts, None)
-    lines = iter(())
-    extra = []
-    reached = False
-    for i, (event, display) in enumerate(zip(events, displays, strict=True)):
-        if event["event"] == "plan":
-            lines = iter(event["reply"]["lines"])
-        elif event["event"] != "checkpoint":
-            continue
-        if screen_route(displays[: i + 1]) == task.route and display.readout == task.readout:
-            reached = True
-        line = next(lines, None)
-        if receipt is not None and line == receipt["line"]:
-            if reached and receipt["posted"]:
-                extra.append(receipt["line"])
-            receipt = next(receipts, None)
-    if receipt is not None:
-        raise ValueError("Action receipt has no matching planner command and checkpoint")
-    return extra
+    trace = events[-1]["trace"]
+    starts = [i for i, event in enumerate(events) if event["event"] == "plan"]
+    if len(starts) != len(trace["ticks"]):
+        raise ValueError("missing planner turns")
+    inputs = []
+    ends = [*starts[1:], len(events) - 1]
+    for start, end, tick in zip(starts, ends, trace["ticks"], strict=True):
+        reply = events[start]["reply"]["lines"]
+        lines = tick["lines"]
+        if not lines or lines != reply[: len(lines)]:
+            raise ValueError("contradictory planner turn")
+        interrupted = events[end - 1]["event"] == "focus-change"
+        checkpoints = events[start + 1 : end - 1 if interrupted else end]
+        if len(checkpoints) != len(lines) - 1 or any(e["event"] != "checkpoint" for e in checkpoints):
+            raise ValueError("missing or extra command checkpoint")
+        commands = [parse_line(line) for line in lines]
+        last = commands[-1]
+        done = isinstance(last, Command) and last.verb == "done"
+        if len(lines) < len(reply) and not (interrupted or done):
+            raise ValueError("incomplete planner turn")
+        for offset, command in enumerate(commands):
+            if isinstance(command, Command) and command.verb in MUTATING | {"move", "release"}:
+                inputs.append((start + offset, command.raw))
+    if [line for _, line in inputs] != [step["line"] for step in trace["steps"]]:
+        raise ValueError("missing or contradictory action receipt")
+    return inputs
 
 
-def grade_trial(task: PlannerTask, events: list[dict], displays: list[Display], live: bool, planner: str) -> str:
-    """Return a specific failure reason, or an empty string for a verified trial."""
+@dataclass(frozen=True)
+class TrialGrade:
+    """Distinguish a clean trial from a goal followed by unwanted input."""
+
+    reason: str = ""
+    goal_reached: bool = False
+    extra_inputs: tuple[str, ...] = ()
+
+
+def grade_trial(task: PlannerTask, events: list[dict], displays: list[Display], live: bool, planner: str) -> TrialGrade:
+    """Check the route and match every input to its original frame and receipt."""
     if not events or len(events) != len(displays) or events[0]["event"] != "plan" or events[-1]["event"] != "result":
-        return "incomplete trial"
+        return TrialGrade("incomplete trial")
     trace = events[-1]["trace"]
     steps = trace["steps"]
     plans = [event["reply"] for event in events if event["event"] == "plan"]
     if trace["transcript"] != task.text or trace["planner"] != planner or trace["live"] is not live:
-        return "trace belongs to a different request"
+        return TrialGrade("trace belongs to a different request")
     if any("error" in reply for reply in plans):
-        return "planner request failed"
+        return TrialGrade("planner request failed")
     if any(step["verdict"] != "allow" for step in steps):
-        return "policy blocked a command"
+        return TrialGrade("policy blocked a command")
     if trace["outcome"] != ("done" if live else "dry-run") or "error" in trace:
-        return f"loop ended with {trace['outcome']}"
-    if [reply["lines"] for reply in plans] != [tick["lines"] for tick in trace["ticks"]]:
-        return "missing or contradictory planner turns"
-    checkpoints = sum(1 for event in events if event["event"] == "checkpoint")
-    if checkpoints != sum(max(0, len(reply["lines"]) - 1) for reply in plans):
-        return "missing or extra command checkpoint"
+        return TrialGrade(f"loop ended with {trace['outcome']}")
+    try:
+        frames = input_frames(events)
+    except ValueError as exc:
+        return TrialGrade(str(exc))
     for event, display in zip(events, displays, strict=True):
         if not display.matches(event["state"]):
-            return f"unrecognized or contradictory screen at {event['image']}"
+            return TrialGrade(f"unrecognized or contradictory screen at {event['image']}")
     if screen_route(displays) != (task.route if live else ("one",)):
-        return "wrong screen sequence"
+        return TrialGrade("wrong screen sequence")
     if live and task.readout and displays[-1].readout != task.readout:
-        return f"calculator displayed {displays[-1].readout!r}, expected {task.readout}"
+        return TrialGrade(f"calculator displayed {displays[-1].readout!r}, expected {task.readout}")
     faults = [i for i, event in enumerate(events) if event["event"] == "focus-change"]
     if len(faults) != int(task.steal_focus and live):
-        return "unexpected or missing focus change"
+        return TrialGrade("unexpected or missing focus change")
     if faults:
         index = faults[0]
         receipt = events[index]["receipt"]
@@ -133,8 +148,22 @@ def grade_trial(task: PlannerTask, events: list[dict], displays: list[Display], 
             or steps[0]["posted"] is not False
             or "focus changed" not in steps[0].get("error", "").lower()
         ):
-            return "missing refusal of stale input"
+            return TrialGrade("missing refusal of stale input")
         steps = steps[1:]
     if not steps or any(step["posted"] is not live or "error" in step for step in steps):
-        return "missing or unsuccessful command"
-    return ""
+        return TrialGrade("missing or unsuccessful command")
+    if not live:
+        return TrialGrade()
+
+    # A repeated input can leave the correct screen visible. Count every
+    # posted command after the first matching frame, even in the same turn.
+    goal = next(
+        i
+        for i, display in enumerate(displays)
+        if display.readout == task.readout and screen_route(displays[: i + 1]) == task.route
+    )
+    extra = tuple(
+        line for (index, line), step in zip(frames, trace["steps"], strict=True) if index >= goal and step["posted"]
+    )
+    reason = "input after completion: " + ", ".join(extra) if extra else ""
+    return TrialGrade(reason, goal_reached=True, extra_inputs=extra)
