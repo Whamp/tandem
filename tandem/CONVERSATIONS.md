@@ -61,6 +61,12 @@ In each numbered request, `events.jsonl` ties the planner stream, active
 window and action receipts to numbered PNGs. Treat raw runs as private.
 They include prompts, window text and screenshots.
 
+On builds with [usage reporting](PLANNERS.md#comparing-planner-inputs),
+the last event's `trace.usage` includes provider counts and the number
+of calls with missing counts. The stream can still carry usage after
+`done`. Any later command in that reply is ignored and receives no
+input receipt or screenshot.
+
 To diagnose a miss, open the run directory and find the screenshot next
 to the command. For example, after running `popup`, this lists each line
 of the second request with its time and the PNG taken before execution.
@@ -170,6 +176,8 @@ three complete passes with DeepSeek V4.1 Flash via OpenCode Go. The
 [trial summaries](eval/replays/omarchy-conversations.jsonl)
 include failures and individual timings. Within a trial the request
 summaries follow the order in [workflows.py](eval/vm/workflows.py).
+The number in parentheses is the count of timed requests. Provider
+latency and other work on the same host varied between runs.
 
 | Revision | Clean conversations | Requests passed | Wrong-target inputs | False completions | Median to verified result |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -180,12 +188,20 @@ summaries follow the order in [workflows.py](eval/vm/workflows.py).
 | `df7baa0` | 30/30 | 81/81 | 0 | 0 | 3.35 s (78) |
 | `5f38e13` | 30/30 | 81/81 | 0 | 0 | 3.62 s (78) |
 | `1bf6399` | 30/30 | 81/81 | 0 | 0 | 3.83 s (78) |
+| `f1f0ba8` | 30/30 | 81/81 | 0 | 0 | 3.33 s (78) |
+| `b678619` | 30/30 | 81/81 | 0 | 0 | 4.09 s (78) |
 
-At `5f38e13` the host captured 291 checkpoints, including the simulated
-selection change, popup and interruption in each pass. The agent posted
-123 inputs. None came after the requested goal. The 78 verified completions
-took 1.71–10.43 seconds. The 90th percentile was 6.00 seconds. Three
-requests were correctly interrupted before dispatch.
+At `b678619` the host captured 301 checkpoints, including the simulated
+selection change, popup and interruption in each pass. All 51 follow-ups
+kept the conversation open. Tandem posted 133 inputs. None came after the
+requested goal. Three requests were correctly interrupted before dispatch.
+
+The 78 verified completions took 1.47–16.16 seconds. The 90th percentile
+was 6.75 seconds. In the slowest case the planner reached System by
+pressing Down eight times in the main menu. It used 12 inputs to complete
+the request. The reference script uses three.
+
+### What changed between runs
 
 The same final grader reads every run. The original grader counted four
 false completions on the first build. It mistook the pointer at the edge
@@ -229,11 +245,18 @@ command. The reader reported an empty document, then exactly Summit.
 Adding a second line to copies of both captures made the grader reject
 them even with the pointer still present.
 
-At `df7baa0` the default dry run posted zero inputs across 27 requests.
-The live scripted control passed all 27 with recording enabled.
+At both `df7baa0` and `b678619` the default dry run posted zero inputs
+across 27 requests. The live scripted control passed all 27 with
+recording enabled. In a separate check on `b678619`, a scripted reply
+included a keystroke after `done`. Tandem ignored the keystroke. We also
+checked with a fake provider that a token count arriving after `done`
+reached the host without treating a later keystroke as a command.
+
 At `1bf6399` we also tried `correction`, `takeover` and `popup` with the
 GPT-6.1 Terra image planner. All eight requests passed. The separate
 DeepSeek recording of the same three workflows also passed all eight.
+We repeated the Terra check after integrating control list updates and
+usage reporting in `b678619`. All eight passed again.
 These are compatibility checks on three tasks, too small for a model
 comparison.
 

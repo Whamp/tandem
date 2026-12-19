@@ -5,9 +5,10 @@ An open-source continuous voice-and-screen desktop agent for Linux/Wayland (Hypr
 Tandem pairs a low-latency Wayland perception loop and local streaming voice front-end with persistent line-streaming planners, a progressive-disclosure native app hub, and reproducible evaluations—all behind a single safety gate, confirmation layer, and stop control.
 
 [Try ten conversations on a disposable Omarchy desktop](tandem/CONVERSATIONS.md).
-Change a calculation, move the menu selection yourself, or let a dialog steal
-focus. The test reads the QEMU display to check what happened each time
-Tandem says it is done.
+Tandem corrects a calculation, follows a changed menu selection and
+recovers when a dialog takes focus. A separate check reads the QEMU display
+each time Tandem says it is done.
+[See the results and failures](tandem/CONVERSATIONS.md#live-measurements-on-december-19-2026).
 
 ## Architecture
 
