@@ -131,7 +131,8 @@ async def field_text(image: Image.Image) -> str:
     left, top, right, bottom = bounds
     if 13 <= bottom - top <= 32:
         for _ in range(2):
-            if right <= left or not all(mask.crop((right - 1, top, right, bottom)).tobytes()):
+            # A blinking caret can fade slightly below the ink threshold in JPEG.
+            if right <= left or min(gray.crop((right - 1, top, right, bottom)).tobytes()) <= 90:
                 break
             right -= 1
     if right <= left:

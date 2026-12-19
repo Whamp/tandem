@@ -172,6 +172,8 @@ def test_dialog_ocr_reads_the_focused_field_even_when_the_label_pass_omits_it() 
     image.paste("#ebebeb", (52, 122, 438, 152))
     image.paste("black", (63, 130, 118, 143))
     image.paste("black", (121, 126, 122, 148))
+    # Compressed pixels on a blinking caret can fall just below the ink threshold.
+    image.putpixel((121, 135), (150, 150, 150))
     with patch.object(desktop_text, "read_visible_text", side_effect=["Project name", "Saturn"]) as read:
         text = asyncio.run(desktop_text.window_text(image, "zenity"))
         assert "Project name" in text and "Focused field: Saturn" in text

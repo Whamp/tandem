@@ -160,21 +160,22 @@ def score_request(events: list[dict], request: Request, previous: str, name: str
             errors.append("unexecuted input")
         if not posted and expected != "interrupted":
             errors.append("no action")
+        # A keyboard route to System can pass through Appearance on the way.
+        # Only reaching it again after the required visit completes this goal.
+        needs_system = request.screen == "root" and request.value == "Appearance"
         for index, (event, step) in enumerate(posted):
             after = posted[index + 1][0] if index + 1 < len(posted) else result
             if not correct_target(request, event, step, after, previous):
                 wrong.append(step["line"])
-            if event["screen"].matches(request.screen, request.value):
+            if event["screen"].name == "system":
+                needs_system = False
+            if not needs_system and event["screen"].matches(request.screen, request.value):
                 extras.append(step["line"])
         if wrong:
             errors.append("wrong target")
         if extras:
             errors.append("extra input")
-        if (
-            request.screen == "root"
-            and request.value == "Appearance"
-            and not any(e["screen"].name == "system" for e, _ in posted)
-        ):
+        if needs_system:
             errors.append("skipped System menu")
 
     return dict(

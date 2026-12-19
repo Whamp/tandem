@@ -104,7 +104,8 @@ def checkpoints(request: Request, inputs: list[tuple[str, Screen]], final: Scree
     steps = []
     ticks = []
     for i, (line, screen) in enumerate([*inputs, ('done "OK"', final)]):
-        state = {"class": screen.name, "address": "0x1", "menu": False}
+        menu = screen.name in {"root", "system", "appearance"}
+        state = {"class": "tandem-one" if menu else screen.name, "address": "0x1", "menu": menu}
         events.extend(
             [
                 dict(event="plan", reply={"line": line}, ms=i * 100),
@@ -114,7 +115,7 @@ def checkpoints(request: Request, inputs: list[tuple[str, Screen]], final: Scree
         )
         ticks.append(dict(lines=[line]))
         if not line.startswith("done"):
-            steps.append(dict(line=line, posted=True, verdict="allow", window=screen.name, address="0x1"))
+            steps.append(dict(line=line, posted=True, verdict="allow", window=state["class"], address="0x1"))
     trace = dict(
         transcript=request.text,
         source="vm-transcript",
@@ -140,6 +141,31 @@ def test_recovery_and_extra_input_cannot_hide_an_earlier_wrong_target() -> None:
     assert grade["goal"] and not grade["passed"]
     assert grade["wrong_targets"] == ['type "Maple"'] and grade["extra_inputs"] == ["press left"]
     assert grade["first_action_ms"] == 1 and not grade["false_completion"]
+
+
+def test_appearance_is_the_goal_only_after_visiting_system() -> None:
+    request = WORKFLOW_BY_NAME["highlight"].requests[0]
+    apps = Screen("root", "Apps")
+    goal = Screen("root", "Appearance")
+    start = [("press super+space", Screen("tandem-one")), ("press down", apps)]
+    route = [
+        *start,
+        ("press down", goal),
+        *(
+            ("press down", Screen("root", label))
+            for label in ("Trigger", "Setup", "Install", "Remove", "Update", "Learn")
+        ),
+        ("press right", Screen("root", "System")),
+        ("press left", Screen("system", "About")),
+        ("press down", apps),
+    ]
+
+    def grade(path: list[tuple[str, Screen]]) -> dict:
+        return score_request(checkpoints(request, path, goal), request, "tandem-one", "go", True)
+
+    assert grade(route)["passed"]
+    assert grade(start)["reason"] == "skipped System menu"
+    assert grade([*route, ("press up", goal), ("press down", apps)])["extra_inputs"] == ["press up"]
 
 
 @pytest.mark.parametrize("offset", [-3, -1])
