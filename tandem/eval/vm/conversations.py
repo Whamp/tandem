@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import base64
 import json
+import shutil
 import subprocess
 import tempfile
 from collections.abc import AsyncGenerator, Iterator
@@ -23,6 +24,7 @@ from tandem.eval.vm.compare import MODELS, create_planner
 from tandem.eval.vm.conversation_score import score_workflow
 from tandem.eval.vm.host import guest_session, read_display, record_environment
 from tandem.eval.vm.protocol import read_message, send_message
+from tandem.eval.vm.recording import record_desktop
 from tandem.eval.vm.workflows import WORKFLOW_BY_NAME, Request, Workflow
 from tandem.stream_planner import LoopPlanner, TurnMetrics
 
@@ -122,7 +124,7 @@ async def run_request(
                 return
 
 
-async def run_workflow(output: Path, workflow: Workflow, name: str, live: bool) -> None:
+async def run_workflow(output: Path, workflow: Workflow, name: str, live: bool, *, record: bool = False) -> None:
     """Boot once per workflow. The guest gets no credentials, expected states or reference commands."""
     output.mkdir()
     with tempfile.TemporaryDirectory() as workdir:
@@ -148,8 +150,14 @@ async def run_workflow(output: Path, workflow: Workflow, name: str, live: bool) 
                     raise RuntimeError(ready.get("error", "Conversation setup failed"))
                 (output / "start.json").write_text(json.dumps(ready["state"]) + "\n")
                 read_display(qmp, output).save(output / "start.png")
-                for number, request in enumerate(workflow.requests, 1):
-                    await run_request(output / f"{number:02}", request, stream, channel, qmp)
+                async with record_desktop(output, qmp, enabled=record) as timestamp:
+                    timeline = []
+                    for number, request in enumerate(workflow.requests, 1):
+                        if timestamp:
+                            timeline.append(dict(ms=timestamp(), text=request.text))
+                        await run_request(output / f"{number:02}", request, stream, channel, qmp)
+                    if timestamp:
+                        (output / "timeline.json").write_text(json.dumps(timeline, indent=2) + "\n")
                 send_message(channel, {})
                 if (await asyncio.to_thread(read_message, channel))["event"] != "finished":
                     raise RuntimeError("Guest did not finish the conversation")
@@ -178,7 +186,7 @@ def evaluate(output: Path, *, replay: bool) -> list[dict]:
             folder = output / f"{trial:02}-{key}"
             workflow = WORKFLOW_BY_NAME[key]
             if not replay:
-                asyncio.run(run_workflow(folder, workflow, name, live))
+                asyncio.run(run_workflow(folder, workflow, name, live, record=info["record"]))
             row = score_workflow(folder, workflow, name, live)
             results.append(dict(trial=trial, task=key, **row))
             print(folder.name, "PASS" if row["passed"] else "FAIL", row["reason"], flush=True)
@@ -204,11 +212,16 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="enable guest execution and the selected provider")
     mode.add_argument("--rescore", type=Path, help="check saved images and receipts offline")
+    parser.add_argument(
+        "--record", action="store_true", help="save the guest display and transcript timings for each workflow"
+    )
     parser.add_argument("--planner", choices=MODELS, default="scripted")
     parser.add_argument("--task", choices=WORKFLOW_BY_NAME, action="append")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path, default=Path.home() / ".local/state/tandem/vm")
     args = parser.parse_args()
+    if args.record and (args.rescore or not shutil.which("ffmpeg")):
+        parser.error("Recording requires a new run and ffmpeg with libx264")
     if args.planner != "scripted" and not args.live:
         parser.error("Real planners require --live")
     if args.repeat < 1 or (args.task and len(set(args.task)) != len(args.task)):
@@ -224,6 +237,7 @@ def main() -> None:
                 output,
                 args.live,
                 conversations=True,
+                record=args.record,
                 planner=args.planner,
                 model=MODELS[args.planner],
                 tasks=args.task or list(WORKFLOW_BY_NAME),

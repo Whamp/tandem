@@ -202,3 +202,28 @@ def test_real_provider_requires_live_mode_even_with_no_vm(monkeypatch: pytest.Mo
     with pytest.raises(SystemExit) as exc:
         conversations.main()
     assert exc.value.code == 2
+
+
+def test_recording_holds_the_previous_frame_across_a_slow_capture(tmp_path: Path) -> None:
+    from tandem.eval.vm import recording
+
+    async def run() -> None:
+        pipe = Mock()
+        stopped = asyncio.Event()
+        first = Image.new("RGB", (2, 2), "blue")
+        last = Image.new("RGB", (2, 2), "red")
+
+        async def drain() -> None:
+            if pipe.write.call_count == 4:
+                stopped.set()
+
+        pipe.drain = drain
+        with (
+            patch.object(recording, "read_display", side_effect=[first, last]),
+            patch.object(recording, "perf_counter", side_effect=[0, 0, 3.5 / recording.FPS, 4 / recording.FPS]),
+            patch.object(asyncio, "sleep"),
+        ):
+            await recording.sample_display(Mock(), tmp_path, pipe, 0, stopped)
+        assert [call.args[0] for call in pipe.write.call_args_list] == [first.tobytes()] * 3 + [last.tobytes()]
+
+    asyncio.run(run())
