@@ -17,9 +17,9 @@ def test_fireworks_stream_keeps_reasoning_and_omits_images(monkeypatch):
     assert provider.headers()["authorization"] == "Bearer example"
     assert not provider.supports_images
     assert payload["messages"] == [{"role": "user", "content": "Save"}]
-    assert payload["model"] == "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+    assert payload["model"] == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
     assert payload["reasoning_effort"] == "low"
-    assert payload["max_tokens"] == 4096
+    assert "max_tokens" not in payload and "max_completion_tokens" not in payload
 
 
 def test_fireworks_eval_uses_vault_and_checks_returned_model(monkeypatch):
@@ -32,6 +32,7 @@ def test_fireworks_eval_uses_vault_and_checks_returned_model(monkeypatch):
         assert "authorization" not in headers
         assert json["model"] == f"accounts/fireworks/routers/{FIREWORKS}"
         assert json["reasoning_effort"] == "low"
+        assert "max_tokens" not in json and "max_completion_tokens" not in json
         choice = {"message": {"content": "answer"}, "finish_reason": "stop"}
         return httpx.Response(
             200, request=httpx.Request("POST", url), json={"model": returned_model, "choices": [choice]}

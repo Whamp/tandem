@@ -24,8 +24,10 @@ fragmented turn-based router and per-request cold planner sessions.
    Terra, Go and Fireworks use Pi Durable by default. Install dependencies
    with `npm ci --prefix tandem/durable`. Use
    `--terra-transport codex` for the earlier Codex app-server session.
-   DeepSeek accepts screenshots with `--vision`. It receives the current
-   eligible frame every turn. `--image-history N` caps images including the current frame.
+   Pi Durable sends the current and previous eligible screenshots by default.
+   Set `--image-history 0` to disable planner images or `--image-history 1`
+   for just the current screenshot. DeepSeek uses low reasoning with the
+   provider's output allowance.
    All routes stream commands through the same execution loop.
 
 4. **Unified execution loop ([continuous.py](continuous.py)):**

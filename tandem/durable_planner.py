@@ -5,11 +5,12 @@ from pathlib import Path
 from tandem.pi_planner import PiRpcPlanner
 from freefall.providers.base import ProviderError
 
+DEFAULT_IMAGE_HISTORY = 2
 WORKER = Path(__file__).with_name("durable") / "worker.mjs"
 
 
 class DurablePlanner(PiRpcPlanner):
-    def __init__(self, provider, model, *, cwd, image_history=1, thinking="low"):
+    def __init__(self, provider, model, *, cwd, image_history=DEFAULT_IMAGE_HISTORY, thinking="low"):
         if image_history < 0:
             raise ValueError("Image history must be nonnegative")
         if provider not in ("go", "fireworks", "openai"):

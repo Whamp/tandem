@@ -101,8 +101,10 @@ commands still work without a wake phrase. Omit `--live` for a preview.
 For the default Terra transport, Pi Durable, install Node 24 or newer and run
 `npm ci --prefix tandem/durable`. Sign in with
 `pi auth login openai` and omit `--terra-transport codex`. Go and Fireworks
-require Agent Vault. Use `--planner fireworks` or `--planner go --go-fast
---vision` to try those providers in a dry run. See [voice mode](tandem/VOICE.md)
+require Agent Vault. For a dry run, `scripts/tandem on --planner go` selects
+Go Fast and `scripts/tandem on --planner fireworks` selects Fireworks Standard.
+These Pi Durable planners send up to two screenshots per request, even in dry
+run. Add `--image-history 0` for text only. See [voice mode](tandem/VOICE.md)
 for other planners, data sharing and optional keybindings.
 
 ### 4. Optional capture and app discovery

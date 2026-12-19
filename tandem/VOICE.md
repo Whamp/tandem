@@ -59,17 +59,16 @@ result checks. It requires the decision service even on the first request.
 
 Audio stays local. Anyone within earshot can issue a command while the
 microphone is on. When enabled, Jev can receive ambient speech as text.
-Terra receives the focused window image, controls, window titles, app names,
-previous request and current request. DeepSeek gets text by default. That
-can include text read locally from the focused window when accessible
-controls are missing. With `--vision`, the selected DeepSeek provider
-also receives the current eligible screenshot on every planning turn,
-even if unchanged. Pi Durable defaults to one image for Terra and zero for
-DeepSeek unless vision is enabled. Set `--image-history N` to send up to N
-images including the current one. A positive value enables planner vision.
-Zero disables planner images. A missing or password-marked frame suppresses
-all planner images for that turn. The limit applies to the outgoing request.
-The in-memory conversation can still contain older frames until it resets.
+The continuous Pi Durable planners can receive window titles, controls,
+visible text, app names and speech. They send up to two screenshots on each
+turn, including during dry runs. For example, after screens A, B and C,
+Tandem sends B and C along with the earlier text. Pi Durable can still hold A
+in the local process until the conversation resets. A does not contribute
+image tokens to that request.
+
+Use `--image-history N` to set the number of screenshots, including the current
+one. Choose 1 for the current view or 0 for text only. A missing or
+password-marked frame suppresses all planner images for that turn.
 This option does not control separate Jev calls. Planners can receive visible Omarchy menu labels. The legacy loop can
 send focused window images and control labels to Jev. Screenshots
 can contain private information. They capture the visible desktop rectangle,
@@ -238,10 +237,13 @@ to interrupt. The continuous loop waits for 352 ms of silence by default. The le
 request, and noise can delay it. The session loads the same GGUF file as
 Handy once via transcribe.cpp. It never pastes via the clipboard.
 
-Use `scripts/tandem on --planner go` for DeepSeek on OpenCode Go via
-Agent Vault, or `scripts/tandem on --planner terra` for Terra through Pi on the
+For interactive development, `scripts/tandem on --planner go` uses Go Fast.
+Add `--no-go-fast` for regular Go. For lower cost,
+`scripts/tandem on --planner fireworks` selects Standard. Choose
+`--fireworks-tier ultrafast` or `--fireworks-tier flex` to compare.
+Use `scripts/tandem on --planner terra` for Terra through Pi on the
 OpenAI subscription. Add `--terra-transport codex` for the Codex app-server.
-Both use low effort. Go and Fireworks require Agent Vault. Continuous Terra
+These planners use low effort. Go and Fireworks require Agent Vault. Continuous Terra
 can start without it on either transport. The legacy Terra loop uses Codex
 and requires Agent Vault for Jev.
 The command line defaults to dry run and local matching only. Add

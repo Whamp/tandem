@@ -1,3 +1,4 @@
+import { deepSeekRequest } from "./request.mjs";
 import { visualContext } from "./history.mjs";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
@@ -52,7 +53,8 @@ async function registryForModel() {
           reasoning: true,
           input: ["text", "image"],
           contextWindow: 131072,
-          maxTokens: 4096,
+          // Pi requires model metadata even though the request omits a token limit.
+          maxTokens: 131072,
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         },
       ],
@@ -78,14 +80,7 @@ registry.install(
               ["image_url", "input_image"].includes(c.type),
             ).length;
           if (provider === "openai") return;
-          const { max_completion_tokens, ...body } = payload;
-          return {
-            payload: {
-              ...body,
-              max_tokens: 4096,
-              reasoning_effort: thinkingLevel,
-            },
-          };
+          return { payload: deepSeekRequest(payload, thinkingLevel) };
         },
       }),
     ],

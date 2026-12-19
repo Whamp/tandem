@@ -45,11 +45,9 @@ class GoPlanner(OpenAICompatibleProvider):
         return {**super().headers(), "x-opencode-session": self.session_id}
 
     def payload(self, messages, images, max_tokens):
-        return super().payload(
-            messages,
-            images if self.supports_images else (),
-            max(max_tokens, 4096) if self.supports_images else max_tokens,
-        )
+        payload = super().payload(messages, images if self.supports_images else (), max_tokens)
+        payload.pop("max_tokens", None)
+        return payload
 
 
 class OmarchyClient:

@@ -8,7 +8,7 @@ import httpx
 from freefall.providers import chatgpt
 from freefall.types import Message
 from tandem.eval.traces import recording
-from tandem.fireworks import FIREWORKS, FireworksPlanner
+from tandem.fireworks import FIREWORKS, FIREWORKS_BY_ID, FIREWORKS_STANDARD, FireworksPlanner
 from tandem.pi_planner import PiRpcPlanner
 from tandem.usage import api_usage, token_counts
 
@@ -17,6 +17,8 @@ TERRA = "gpt-6.1-terra"
 GO_URL = "https://opencode.ai/inference/go/openai/v1/chat/completions"
 EFFORTS = {
     FIREWORKS: ("low",),
+    FIREWORKS_STANDARD: ("low",),
+    DEEPSEEK + "-fast": ("low",),
     DEEPSEEK: ("low", "medium", "high", "max"),
     TERRA: ("low", "medium", "high", "xhigh", "max", "ultra"),
 }
@@ -69,8 +71,8 @@ async def request_plan(
         answer = "".join([chunk async for chunk in terra.stream([Message("user", prompt)])]).strip()
         usage.update(token_counts(terra.timing))
         return answer
-    if model == FIREWORKS:
-        provider = FireworksPlanner()
+    if model in FIREWORKS_BY_ID:
+        provider = FireworksPlanner(model=FIREWORKS_BY_ID[model])
         url = f"{provider.base_url}/chat/completions"
         headers = provider.headers()
         request_model = provider.model
@@ -86,7 +88,6 @@ async def request_plan(
                 "model": request_model,
                 "reasoning_effort": effort,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 4096,
             },
         )
         result.raise_for_status()

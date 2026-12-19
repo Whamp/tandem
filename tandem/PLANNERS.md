@@ -1,12 +1,14 @@
 # Milestone 2 · Subscription planners at low effort
 
-## Fireworks Nexus Ultra-fast
+## Development defaults
 
-Select DeepSeek V4.1 Flash 1214 with `scripts/tandem on --planner fireworks`.
-This starts the voice listener in dry run. The launcher uses Agent Vault for
-Fireworks and the separate Jev decision service. The planner defaults to text,
-uses low reasoning effort, and keeps the existing safety and stop controls.
-The default planner is unchanged.
+The voice listener starts in local dry run. Select `--planner go` for
+Go Fast or `--planner fireworks` for Fireworks Standard. Both use Agent Vault.
+Use `--no-go-fast` or `--fireworks-tier ultrafast` to select the other speeds.
+The DeepSeek request specifies low reasoning and leaves the output limit
+to the provider. The timeout, safety gate and stop controls still apply.
+
+## Historical Fireworks Nexus Ultra-fast results
 
 The December 19, 2026 run used the Ultra-fast router through Agent Vault.
 Each row measures a planner response, excluding speech, capture and execution.
@@ -162,10 +164,8 @@ low thinking and no tools or project context files.
 .venv/bin/python -m tandem.eval.streaming --planner pi-terra --collect pi-terra.jsonl
 ```
 
-For visual control, use `scripts/tandem on --planner fireworks --vision`.
-This sends screenshots to Fireworks. By default the planner omits old images,
-so each turn needs its own view. Password-marked frames are withheld.
-The original Fireworks command remains text-only.
+For visual control, Pi Durable sends up to two images per request.
+Use `--image-history 0` for text only.
 
 Control lists have three forms. `FULL` replaces the list, even when empty.
 `DIFF` contains `+ #N ...` to add or replace and `- #N` to remove.
@@ -199,10 +199,6 @@ for route in go go-fast standard flex ultrafast; do
 done
 ```
 
-For dry-run voice use `scripts/tandem on --planner go --go-fast --vision`
-or `scripts/tandem on --planner fireworks --vision`. Both send screenshots
-to the selected provider. Without `--vision` DeepSeek remains text-only.
-Fireworks uses Ultra-fast in voice mode. Standard and Flex are eval options.
 The pilot hit the 400-token limit before some DeepSeek replies. The runs
 below reserve 4,096 output tokens including reasoning.
 
@@ -236,8 +232,8 @@ transport and legacy loop keep their own context rules.
 
 `--image-history N` caps the number of images in the outgoing request,
 including the latest. It preserves earlier text. Zero disables planner images.
-Terra defaults to one. Go and Fireworks default to zero unless you opt in
-with `--vision` (one) or a positive image count. Missing and password-marked
+The default is two for continuous Terra, Go and Fireworks and for the
+vision replay. Text-only studies explicitly use zero. Missing and password-marked
 current frames suppress every image on that turn. In-memory history lasts
 until the session is discarded. The count does not control separate Jev calls.
 
@@ -253,7 +249,7 @@ Its rows cover only the reading tasks. No cost is assigned to failed calls.
 | Go Fast | 22/22 | 626.5 | 0.00796 |
 | Fireworks Ultra-fast | 21/22 | 698 | 0.01198 |
 | Fireworks Standard | 22/22 | 1123 | 0.00434 |
-| Terra | 22/22 | 1445.5 | Subscription |
+| Terra | 22/22 | 1445.5 | 0.019925 |
 | Go | 21/22 | 2112.5 | 0.00376 |
 | Fireworks Flex | 15/15 read only | 1718 | 0.00160 |
 
@@ -262,5 +258,24 @@ The [rate snapshot](eval/vision_cost.py) uses [Fireworks pricing](https://firewo
 and the [Go catalog](https://opencode.ai/inference/go/openai/v1/models).
 These are metered equivalents before subscription allowances, time multipliers
 and discounts. Cached tokens replace regular input in the calculation.
-Reasoning already counts toward output. No OpenAI subscription dollar
-conversion is assumed.
+Reasoning already counts toward output. Terra uses [standard API rates](https://developers.openai.com/api/docs/models/gpt-6.1-terra)
+as an estimate for comparison. Subscription billing is separate. The saved
+usage does not distinguish cache writes, so any are counted as regular input.
+
+### Two-image development run
+
+[All 66 requests](eval/replays/vision/two-images.jsonl) used the new defaults.
+Each route began five sequences with one image and sent two images on the
+remaining 17 turns. The fixtures test reading and click coordinates. They
+do not measure whether the planner recovered after taking a wrong action.
+
+| Route | Correct | Median ms | Input | Output | Estimated API USD |
+|---|---:|---:|---:|---:|---:|
+| Go Fast | 22/22 | 785 | 18,950 | 3,066 | 0.00891 |
+| Fireworks Standard | 22/22 | 1,238.5 | 18,950 | 3,076 | 0.00454 |
+| Terra | 22/22 | 1,484 | 32,378 | 124 | 0.03300 |
+
+The one-image run also passed all 22 checks on these three routes.
+Both image history and the DeepSeek output allowance changed between runs.
+Use `python -m tandem.eval.vision_cost tandem/eval/replays/vision/two-images.jsonl`
+to recalculate estimates.

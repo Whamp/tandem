@@ -219,7 +219,7 @@ def test_fireworks_voice_uses_low_effort_without_live_input(monkeypatch, legacy)
     async def check_session(session, wav):
         assert not session.live
         assert session.service.prefix == []
-        assert session.planner == voice.FIREWORKS
+        assert session.planner == "deepseek-v4p1-flash-1214"
         if legacy:
             assert isinstance(session.legacy_provider, voice.FireworksPlanner)
             assert session.legacy_provider.reasoning_effort == "low"
@@ -227,7 +227,9 @@ def test_fireworks_voice_uses_low_effort_without_live_input(monkeypatch, legacy)
             assert isinstance(session.loop_planner, voice.DurablePlanner)
             assert session.loop_planner.provider == "fireworks"
             assert session.loop_planner.thinking == "low"
-            assert not session.loop_planner.supports_images
+            assert session.loop_planner.image_history == 2
+            assert session.loop_planner.supports_images
+            assert session.loop_planner.model == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
 
     monkeypatch.setattr(voice.DecisionService, "start", AsyncMock())
     monkeypatch.setattr(voice.DurablePlanner, "warm", AsyncMock())

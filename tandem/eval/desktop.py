@@ -10,7 +10,7 @@ from time import perf_counter
 from typing import Any
 
 from tandem.durable_planner import DurablePlanner
-from tandem.fireworks import FIREWORKS
+from tandem.fireworks import FIREWORKS_BY_ID
 from tandem.usage import token_counts
 from tandem.eval.planner import DEEPSEEK, EFFORTS, TERRA
 
@@ -57,8 +57,10 @@ def score(rows: list[dict[str, Any]]) -> tuple[int, int, int]:
 async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, str] | None = None) -> None:
     """Make one subscription call per task. Never execute the returned actions."""
     with tempfile.TemporaryDirectory() as workdir, output.open("x") as log:
-        provider = "openai" if model == TERRA else "go" if model == DEEPSEEK else "fireworks"
-        model_id = f"accounts/fireworks/routers/{model}" if model == FIREWORKS else model
+        provider = "openai" if model == TERRA else "go"
+        if model in FIREWORKS_BY_ID:
+            provider = "fireworks"
+        model_id = FIREWORKS_BY_ID.get(model, model)
         planner = DurablePlanner(provider, model_id, cwd=workdir, image_history=0, thinking=effort)
         try:
             await planner.warm()
@@ -86,10 +88,12 @@ async def collect(model: str, effort: str, output: Path, *, prompts: dict[str, s
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", choices=EFFORTS, default=DEEPSEEK)
+    parser.add_argument("--model", choices=EFFORTS)
     parser.add_argument("--effort", required=True)
     parser.add_argument("--collect", type=Path, help="Use the selected subscription and write a new file")
     args = parser.parse_args()
+    if args.model is None:
+        args.model = DEEPSEEK + "-fast" if args.collect and args.effort == "low" else DEEPSEEK
     if args.effort not in EFFORTS[args.model]:
         parser.error("Unsupported effort for selected planner")
     if args.collect:

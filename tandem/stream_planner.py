@@ -409,11 +409,7 @@ class StatelessStreamPlanner:
         buf = ""
         emitted: list[str] = []
         try:
-            # The provider counts reasoning against this limit. Leave room for a
-            # command after a longer multi-turn decision on a text-only model.
-            async for piece in self.provider.stream(
-                messages, images=images, max_tokens=400 if self.supports_images else 1024
-            ):
+            async for piece in self.provider.stream(messages, images=images):
                 chunk = str(piece)
                 if not chunk:
                     continue

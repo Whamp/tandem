@@ -8,19 +8,16 @@ from pathlib import Path
 from time import perf_counter
 
 from freefall.types import Frame
-from tandem.durable_planner import DurablePlanner
+from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
-from tandem.fireworks import FIREWORKS
+from tandem.fireworks import FIREWORKS_MODELS
 from tandem.usage import token_counts
 
-BASE = FIREWORKS.removesuffix("-ultrafast")
 ROUTES = {
     "pi": f"openai/{TERRA}",
     "go": DEEPSEEK,
     "go-fast": DEEPSEEK + "-fast",
-    "standard": f"accounts/fireworks/models/{BASE}",
-    "flex": f"accounts/fireworks/routers/{BASE}-flex",
-    "ultrafast": f"accounts/fireworks/routers/{FIREWORKS}",
+    **FIREWORKS_MODELS,
 }
 SYSTEM = "Read the latest desktop screenshot. Respond with the requested value only, no punctuation or explanation."
 WORKFLOWS = {
@@ -88,7 +85,7 @@ def screenshot(task: str, index: int) -> Frame:
     return Frame(path.read_bytes(), 1024, 640, index)
 
 
-async def collect(route: str, output: Path, repeat: int, image_history: int = 1):
+async def collect(route: str, output: Path, repeat: int, image_history: int = DEFAULT_IMAGE_HISTORY):
     model = ROUTES[route]
     with tempfile.TemporaryDirectory() as work, output.open("x") as log:
         provider = "openai" if route == "pi" else "go" if route.startswith("go") else "fireworks"
@@ -131,6 +128,6 @@ if __name__ == "__main__":
     parser.add_argument("route", choices=ROUTES)
     parser.add_argument("output", type=Path)
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--image-history", type=int, default=1)
+    parser.add_argument("--image-history", type=int, default=DEFAULT_IMAGE_HISTORY)
     args = parser.parse_args()
     asyncio.run(collect(args.route, args.output, args.repeat, args.image_history))

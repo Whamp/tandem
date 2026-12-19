@@ -24,12 +24,12 @@ from tandem.calibrate import build_frontend, load_audio_profile
 from tandem.continuous import ContinuousLoop
 from tandem.decisions import DecisionService
 from tandem.desktop import assist
-from tandem.durable_planner import DurablePlanner
+from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
 from tandem.usage import task_usage
-from tandem.fireworks import FIREWORKS, FireworksPlanner
+from tandem.fireworks import FIREWORKS_BY_ID, FIREWORKS_MODELS, FireworksPlanner
 from tandem.pi_planner import DEFAULT_PI_MODEL, DEFAULT_PI_THINKING, PiRpcPlanner
 from tandem.screen import preload_controls
 from tandem.speech import BatchTranscriberAdapter, StreamingTranscriber, speech_events
@@ -142,11 +142,15 @@ class VoiceSession:
     ):
         self.live = live
         self.planner = planner
-        self.legacy_provider = FireworksPlanner() if planner == FIREWORKS and loop_planner is None else terra
+        self.legacy_provider = (
+            FireworksPlanner(model=FIREWORKS_BY_ID[planner])
+            if planner in FIREWORKS_BY_ID and loop_planner is None
+            else terra
+        )
         self.loop_planner = loop_planner
         self.status = status
         self.names = app_names()
-        service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast", FIREWORKS))
+        service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast") or planner in FIREWORKS_BY_ID)
         # The continuous loop can use a local wake phrase. Legacy planning requires Jev.
         self.service = service if loop_planner is None or service.can_launch else None
         self.drive = False
@@ -478,10 +482,11 @@ async def run_voice(args: argparse.Namespace) -> None:
         terra = None
         loop_planner: LoopPlanner | None = None
         use_continuous = args.planner != "local" and not getattr(args, "legacy_loop", False)
-        go_model = DEEPSEEK + "-fast" if getattr(args, "go_fast", False) else DEEPSEEK
+        go_model = DEEPSEEK + "-fast" if use_continuous and getattr(args, "go_fast", None) is not False else DEEPSEEK
+        fireworks_model = FIREWORKS_MODELS[getattr(args, "fireworks_tier", None) or "standard"]
         history = getattr(args, "image_history", None)
         if history is None:
-            history = int(args.planner == "terra" or getattr(args, "vision", False))
+            history = DEFAULT_IMAGE_HISTORY
         if args.planner == "terra":
             if use_continuous and getattr(args, "terra_transport", "pi") == "pi":
                 loop_planner = DurablePlanner(
@@ -507,9 +512,7 @@ async def run_voice(args: argparse.Namespace) -> None:
         elif args.planner == "go" and use_continuous:
             loop_planner = DurablePlanner("go", go_model, cwd=work, image_history=history)
         elif args.planner == "fireworks" and use_continuous:
-            loop_planner = DurablePlanner(
-                "fireworks", f"accounts/fireworks/routers/{FIREWORKS}", cwd=work, image_history=history
-            )
+            loop_planner = DurablePlanner("fireworks", fireworks_model, cwd=work, image_history=history)
         elif args.planner == "pi":
             loop_planner = PiRpcPlanner(
                 model=getattr(args, "pi_model", DEFAULT_PI_MODEL),
@@ -520,7 +523,7 @@ async def run_voice(args: argparse.Namespace) -> None:
             "local": "",
             "terra": TERRA,
             "go": go_model,
-            "fireworks": FIREWORKS,
+            "fireworks": fireworks_model.rsplit("/", 1)[-1],
             "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL),
         }[args.planner]
         session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status, loop_planner=loop_planner)
@@ -668,14 +671,19 @@ def main() -> None:
         "--ask-drive", action="store_true", help="Ask to enable foreground keyboard and pointer control"
     )
     parser.add_argument("--notify", action="store_true", help="Show the listening indicator")
-    parser.add_argument("--go-fast", action="store_true", help="Use OpenCode Go Flash Fast")
     parser.add_argument(
-        "--vision", action="store_true", help="Send focused-window screenshots to the selected DeepSeek provider"
+        "--go-fast",
+        action=argparse.BooleanOptionalAction,
+        help="Use OpenCode Go Flash Fast (default for continuous Go)",
+    )
+    parser.add_argument("--fireworks-tier", choices=FIREWORKS_MODELS, help="Fireworks service tier (default: standard)")
+    parser.add_argument(
+        "--vision", action="store_true", help="Enable screenshots for DeepSeek (already enabled by default)"
     )
     parser.add_argument(
         "--image-history",
         type=int,
-        help="Maximum screenshots per Pi Durable request including the latest (0 disables planner images)",
+        help="Maximum screenshots per Pi Durable request including the latest (default: 2, 0 disables planner images)",
     )
     args = parser.parse_args()
     if args.image_history is not None:
@@ -688,7 +696,9 @@ def main() -> None:
             parser.error("--image-history requires a nonnegative count and a Pi Durable planner")
         if args.vision and args.image_history == 0:
             parser.error("--vision conflicts with --image-history 0")
-    if args.go_fast and (args.planner != "go" or args.legacy_loop):
+    if args.fireworks_tier and (args.planner != "fireworks" or args.legacy_loop):
+        parser.error("--fireworks-tier requires continuous Fireworks")
+    if args.go_fast is not None and (args.planner != "go" or args.legacy_loop):
         parser.error("--go-fast requires the continuous Go planner")
     if args.vision and (args.planner not in ("fireworks", "go") or args.legacy_loop):
         parser.error("--vision requires continuous Fireworks or Go")
