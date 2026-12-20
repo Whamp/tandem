@@ -811,3 +811,337 @@ def test_durable_planner_multiplexes_midstream_forks_and_continues_from_adopted_
         assert transports[0].closed is True
 
     asyncio.run(run())
+
+
+def test_durable_planner_unlimited_images_and_compaction_metrics():
+    from freefall.types import Frame
+    from tandem.durable_planner import DurablePlanner, parse_image_history
+
+    assert parse_image_history("all") is None
+    assert parse_image_history("unlimited") is None
+    assert parse_image_history("0") == 0
+    assert parse_image_history("3") == 3
+    try:
+        parse_image_history("-1")
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+
+    class FakeWorkerTransport:
+        def __init__(self):
+            self.sent: list[dict] = []
+            self.inbox: asyncio.Queue[dict | None] = asyncio.Queue()
+
+        async def start(self):
+            return None
+
+        async def send(self, payload: dict):
+            self.sent.append(payload)
+
+        async def recv(self):
+            return await self.inbox.get()
+
+        async def close(self):
+            await self.inbox.put(None)
+
+        def stderr_tail(self):
+            return ""
+
+    async def run():
+        transports: list[FakeWorkerTransport] = []
+
+        def factory(argv, cwd):
+            t = FakeWorkerTransport()
+            transports.append(t)
+            return t
+
+        planner = DurablePlanner(
+            "go",
+            "test",
+            cwd=".",
+            image_history=None,
+            compaction={"reserveTokens": 8192, "backgroundTokens": 16384},
+            transport_factory=factory,
+        )
+        assert planner.supports_images is True
+        argv = planner._argv("ROOT")
+        assert argv[5] == "all"
+        assert '"backgroundTokens":16384' in argv[7]
+
+        frame = Frame(b"fake-jpeg-bytes", 320, 200, 0, meta={"password": False})
+
+        # Turn 1 sends the image and reports active background compaction without blocking.
+        s1 = planner.stream_turn("Turn 1", system_prompt="ROOT", frame=frame)
+        t1 = asyncio.create_task(anext(s1))
+        while not transports or not transports[0].sent:
+            await asyncio.sleep(0)
+        req1 = transports[0].sent[0]
+        assert req1["hasFrame"] is True and len(req1["images"]) == 1
+        await transports[0].inbox.put({"type": "response", "id": req1["id"], "success": True, "workerId": "w-all"})
+        await transports[0].inbox.put(
+            {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": 'done "ok"\n'}}
+        )
+        assert await t1 == 'done "ok"'
+        await transports[0].inbox.put(
+            {
+                "type": "message_end",
+                "message": {
+                    "usage": {"input": 500, "cacheRead": 0, "output": 5},
+                    "images": 1,
+                    "compactionActive": True,
+                    "compacted": False,
+                },
+            }
+        )
+        await transports[0].inbox.put({"type": "agent_settled"})
+        assert [line async for line in s1] == []
+        assert planner.last_metrics.compaction_active is True
+        assert planner.last_metrics.compacted is False
+
+        # Turn 2 with the exact same frame omits duplicate image bytes but keeps hasFrame=True for prefix cache!
+        s2 = planner.stream_turn("Turn 2", system_prompt="ROOT", frame=frame)
+        t2 = asyncio.create_task(anext(s2))
+        while len(transports[0].sent) < 2:
+            await asyncio.sleep(0)
+        req2 = transports[0].sent[1]
+        assert "images" not in req2 and req2["hasFrame"] is True
+        await transports[0].inbox.put({"type": "response", "id": req2["id"], "success": True, "workerId": "w-all"})
+        await transports[0].inbox.put(
+            {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": 'done "ok2"\n'}}
+        )
+        assert await t2 == 'done "ok2"'
+        await transports[0].inbox.put(
+            {
+                "type": "message_end",
+                "message": {
+                    "usage": {"input": 50, "cacheRead": 500, "output": 5},
+                    "images": 1,
+                    "compactionActive": False,
+                    "compacted": True,
+                },
+            }
+        )
+        await transports[0].inbox.put({"type": "agent_settled"})
+        assert [line async for line in s2] == []
+        assert planner.last_metrics.compaction_active is False
+        assert planner.last_metrics.compacted is True
+
+        # Speculative branch with frame=None preserves the parent's cached image prefix.
+        br = planner.branch()
+        ask = asyncio.create_task(br.ask("Speculative"))
+        while len(transports[0].sent) < 3:
+            await asyncio.sleep(0)
+        fk = transports[0].sent[2]
+        assert fk["type"] == "fork_turn" and fk["hasFrame"] is True and fk["imageLimit"] == "all"
+        assert "images" not in fk
+        await transports[0].inbox.put(
+            {"type": "fork_result", "id": fk["id"], "forkId": fk["forkId"], "ok": True, "text": 'done "spec"'}
+        )
+        assert await ask == 'done "spec"'
+        await planner.close()
+
+    asyncio.run(run())
+
+
+def test_continuous_loop_speculative_open_adopts_on_match_and_discards_on_popup(monkeypatch):
+    from freefall.elements import ElementTable
+    from freefall.safety.killswitch import KillSwitch
+    from freefall.types import Frame
+    from tandem import continuous, screen
+    from tandem.continuous import ContinuousLoop
+    from tandem.speculative import matches_opened_target
+    from tandem.stream_planner import TurnMetrics
+
+    class FakeBranch:
+        def __init__(self, planner, reply: str, delay_s: float = 0.04):
+            self.planner = planner
+            self.reply = reply
+            self.delay_s = delay_s
+            self.adopted = False
+            self.closed = False
+            self.last_metrics = TurnMetrics(input_tokens=400, cached_tokens=360, output_tokens=15, turn_ms=40)
+
+        async def ask(self, text: str, *, frame=None, preserve_images: bool = True) -> str:
+            self.planner.branch_prompts.append(text)
+            await asyncio.sleep(self.delay_s)
+            return self.reply
+
+        async def adopt(self):
+            self.adopted = True
+            self.planner.adopted_count += 1
+            return {"success": True}
+
+        async def close(self):
+            self.closed = True
+            self.planner.closed_count += 1
+
+    class SpeculativeFakePlanner:
+        name = "spec-fake"
+        supports_images = True
+        has_thread = True
+
+        def __init__(self, turns: list[list[str]], branch_reply: str):
+            self.turns = list(turns)
+            self.branch_reply = branch_reply
+            self.stream_calls = 0
+            self.branch_prompts: list[str] = []
+            self.adopted_count = 0
+            self.closed_count = 0
+            self.last_metrics = TurnMetrics(input_tokens=300, cached_tokens=0, output_tokens=10, turn_ms=20)
+
+        async def stream_turn(self, text: str, *, system_prompt: str, frame=None, extra_frames=()):
+            self.stream_calls += 1
+            self.last_metrics = TurnMetrics(input_tokens=300, cached_tokens=200, output_tokens=10, turn_ms=20)
+            for line in self.turns.pop(0):
+                yield line
+
+        def branch(self):
+            return FakeBranch(self, self.branch_reply)
+
+        async def finish_before_replan(self, stream):
+            async for _ in stream:
+                pass
+
+        async def interrupt(self):
+            return None
+
+    class DelayedOpenWatcher:
+        def __init__(self, initial: screen.Snapshot, next_snap: screen.Snapshot, delay_s: float = 0.06):
+            self.snap = initial
+            self.next_snap = next_snap
+            self.delay_s = delay_s
+            self.focus_since = 0
+
+        def set_active(self, active: bool):
+            return None
+
+        def latest(self):
+            return self.snap
+
+        async def refresh_now(self, refresh_windows: bool = False):
+            return self.snap
+
+        def windows(self):
+            return [self.snap.window]
+
+        async def wait_for_change(self, before_seq: int, timeout_s: float = 0.45):
+            await asyncio.sleep(self.delay_s)
+            self.snap = self.next_snap
+            return self.snap
+
+        async def ready_for_text(self):
+            return True
+
+    def make_snap(seq: int, cls: str, title: str, color: tuple[int, int, int]) -> screen.Snapshot:
+        from io import BytesIO
+
+        from PIL import Image
+
+        buf = BytesIO()
+        Image.new("RGB", (64, 40), color).save(buf, format="JPEG")
+        return screen.Snapshot(
+            window={"address": f"0x{seq}", "class": cls, "title": title},
+            frame=Frame(buf.getvalue(), 64, 40, seq / 10.0, seq=seq, label=title),
+            table=ElementTable(f"t{seq}", seq, 64, 40, {}),
+            tokens={},
+        )
+
+    term_snap = make_snap(1, "Alacritty", "Terminal", (10, 10, 10))
+    write_snap = make_snap(2, "omawrite", "Write - Untitled", (240, 240, 240))
+    popup_snap = make_snap(2, "zenity", "Notification", (220, 40, 40))
+
+    assert matches_opened_target(write_snap, "Write", {"write": "omawrite"}) is True
+    assert matches_opened_target(popup_snap, "Write", {"write": "omawrite"}) is False
+
+    executed: list[str] = []
+
+    async def fake_execute(cmd, view, stop, mode, names, windows, held):
+        executed.append(cmd.raw)
+
+    monkeypatch.setattr(continuous, "execute_input", fake_execute)
+    monkeypatch.setattr(screen, "active_window", AsyncMock(return_value=write_snap.window))
+
+    async def run():
+        async def allow_confirm(_summary: str) -> bool:
+            return True
+
+        # Case 1: Write opens as expected -> speculative branch overlaps wait_for_change, adopts, and finishes in 1 stream call!
+        executed.clear()
+        planner_hit = SpeculativeFakePlanner([['open "Write"']], 'type "Hello world"\ndone "Typed Hello world"')
+        traces_hit: list[dict] = []
+        loop_hit = ContinuousLoop(
+            planner=planner_hit,
+            names={"write": "omawrite"},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            status=lambda _: None,
+            watcher=DelayedOpenWatcher(term_snap, write_snap),
+            require_addressed_when_cold=False,
+            confirm=allow_confirm,
+            speculative_branching=True,
+            on_trace=lambda _id, rec: traces_hit.append(rec),
+        )
+        await loop_hit.submit_speech("Open Write and type Hello world", wait=True)
+        assert planner_hit.stream_calls == 1
+        assert planner_hit.adopted_count == 1
+        assert executed == ['open "Write"', 'type "Hello world"']
+        assert traces_hit[0]["outcome"] == "done"
+        assert traces_hit[0]["ticks"][0]["speculative"]["status"] == "adopted"
+        assert traces_hit[0]["ticks"][0]["speculative"]["overlap_ms"] >= 30
+        assert traces_hit[0]["ticks"][1]["speculative_adopted"]["target"] == "Write"
+
+        # Case 2: Unexpected zenity popup steals focus -> speculative branch is discarded and Tick 2 runs normally!
+        executed.clear()
+        planner_miss = SpeculativeFakePlanner(
+            [['open "Write"'], ["press escape"], ['done "Dismissed popup"']],
+            'type "Should never run"\ndone "Wrong"',
+        )
+        traces_miss: list[dict] = []
+        loop_miss = ContinuousLoop(
+            planner=planner_miss,
+            names={"write": "omawrite"},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            status=lambda _: None,
+            watcher=DelayedOpenWatcher(term_snap, popup_snap),
+            require_addressed_when_cold=False,
+            confirm=allow_confirm,
+            speculative_branching=True,
+            on_trace=lambda _id, rec: traces_miss.append(rec),
+        )
+        await loop_miss.submit_speech("Open Write and type Hello world", wait=True)
+        assert planner_miss.stream_calls == 3
+        assert planner_miss.adopted_count == 0
+        assert planner_miss.closed_count == 1
+        assert 'type "Should never run"' not in executed
+        assert executed == ['open "Write"', "press escape"]
+        assert traces_miss[0]["ticks"][0]["speculative"]["status"] == "discarded"
+        assert traces_miss[0]["ticks"][0]["speculative"]["reason"] == "focus_mismatch"
+
+        # Case 3: Branch replies WAIT -> discarded cleanly and Tick 2 runs normally with the real screen.
+        executed.clear()
+        planner_wait = SpeculativeFakePlanner([['open "Write"'], ['done "Checked screen"']], "WAIT")
+        traces_wait: list[dict] = []
+        loop_wait = ContinuousLoop(
+            planner=planner_wait,
+            names={"write": "omawrite"},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            status=lambda _: None,
+            watcher=DelayedOpenWatcher(term_snap, write_snap),
+            require_addressed_when_cold=False,
+            confirm=allow_confirm,
+            speculative_branching=True,
+            on_trace=lambda _id, rec: traces_wait.append(rec),
+        )
+        await loop_wait.submit_speech("Open Write and inspect it", wait=True)
+        assert planner_wait.stream_calls == 2
+        assert planner_wait.adopted_count == 0
+        assert planner_wait.closed_count == 1
+        assert traces_wait[0]["ticks"][0]["speculative"]["reason"] == "needs_view"
+        assert any(h.get("kind") == "speculative_discarded" for h in traces_wait[0].get("helpers", []))
+
+    asyncio.run(run())

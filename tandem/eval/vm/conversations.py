@@ -17,7 +17,7 @@ from time import perf_counter
 import httpx
 
 from tandem.pi_planner import PiRpcPlanner
-from tandem.durable_planner import DEFAULT_IMAGE_HISTORY
+from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, parse_image_history
 from freefall.providers.base import ProviderError
 from freefall.types import Frame
 from tandem.eval.vm.boot import check_host
@@ -232,16 +232,17 @@ def main() -> None:
     parser.add_argument("--planner", choices=MODELS, default="scripted")
     parser.add_argument(
         "--image-history",
-        type=int,
-        default=DEFAULT_IMAGE_HISTORY,
-        help="Pi screenshot count including current (0 for text only)",
+        default=str(DEFAULT_IMAGE_HISTORY),
+        help="Pi screenshot count including current ('all' keeps every image, 0 for text only)",
     )
     parser.add_argument("--task", choices=WORKFLOW_BY_NAME, action="append")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path, default=Path.home() / ".local/state/tandem/vm")
     args = parser.parse_args()
-    if args.image_history < 0:
-        parser.error("--image-history must be nonnegative")
+    try:
+        args.image_history = parse_image_history(args.image_history)
+    except ValueError:
+        parser.error("--image-history must be nonnegative or 'all'")
     if args.record and (args.rescore or not shutil.which("ffmpeg")):
         parser.error("Recording requires a new run and ffmpeg with libx264")
     if args.planner != "scripted" and not args.live:

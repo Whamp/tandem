@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
 import {
   AssistantEntry,
   Harness,
+  LiveDoc,
   MemoryStorage,
   UsageDoc,
   createRegistry,
@@ -15,8 +16,21 @@ import {
   hook,
 } from "@earendil-works/pi-durable";
 
-const [provider, modelId, thinkingLevel, limit, rootInstructions] = process.argv.slice(2);
-const defaultLimit = Number(limit);
+function parseImageLimit(raw, fallback) {
+  if (raw === null || raw === "all" || raw === "unlimited" || raw === Infinity) return Infinity;
+  if (raw === undefined || raw === "") return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+const [provider, modelId, thinkingLevel, limit, rootInstructions, compactionJson] = process.argv.slice(2);
+const defaultLimit = parseImageLimit(limit, 2);
+// Enable Pi Durable's built-in non-blocking background compaction by default
+// (reserveTokens=16384, keepRecentTokens=20000, backgroundTokens=32768 unless overridden).
+const rootCompaction = {
+  enabled: true,
+  ...(compactionJson ? JSON.parse(compactionJson) : {}),
+};
 const emit = (event) => console.log(JSON.stringify(event));
 
 // Per-conversation request state so concurrent forks never race on image limits or counts.
@@ -67,7 +81,7 @@ const harness = await Harness.open(
   {
     models,
     registry,
-    settings: { compaction: { enabled: true, backgroundTokens: 0 }, retry: { maxRetries: 0 } },
+    settings: { compaction: rootCompaction, retry: { maxRetries: 0 } },
   },
   ctx,
 );
@@ -94,7 +108,7 @@ async function startTurn(req) {
   emit({ type: "response", id: req.id, success: true, workerId, conversationId: conv.id });
   convState.set(conv.id, {
     limit: defaultLimit,
-    hasFrame: Boolean(req.images?.length),
+    hasFrame: req.hasFrame !== undefined ? Boolean(req.hasFrame) : Boolean(req.images?.length),
     images: 0,
     shareCacheKey: true,
   });
@@ -148,9 +162,23 @@ async function finishTurn(turn) {
     if (!turn.cancelled) turn.stream(msg);
     await accountForCompaction(turn.conv, msg.usage);
     const imgs = convState.get(turn.conv.id)?.images ?? 0;
+    const [compactions, view] = await Promise.all([
+      turn.conv.commit(async (tx) => {
+        const live = await tx.doc(LiveDoc, turn.conv.id);
+        return (live.compactions ?? []).map((c) => ({ blocking: Boolean(c.blocking) }));
+      }, ctx),
+      turn.conv.context(ctx),
+    ]);
     emit({
       type: "message_end",
-      message: { usage: msg.usage, images: imgs, stopReason: msg.stopReason },
+      message: {
+        usage: msg.usage,
+        images: imgs,
+        stopReason: msg.stopReason,
+        compactionActive: compactions.length > 0,
+        compactionBlocking: compactions.some((c) => c.blocking),
+        compacted: Boolean(view.head),
+      },
       entryId: settled.answer,
       conversationId: turn.conv.id,
     });
@@ -220,7 +248,7 @@ function startForkTurn(req) {
         return;
       }
 
-      const imageLimit = typeof req.imageLimit === "number" ? req.imageLimit : defaultLimit;
+      const imageLimit = parseImageLimit(req.imageLimit, defaultLimit);
       const hasFrame = req.hasFrame !== undefined ? Boolean(req.hasFrame) : Boolean(req.images?.length);
       convState.set(conv.id, {
         limit: imageLimit,
@@ -306,7 +334,7 @@ async function handleAdoptFork(req, currentTurn) {
     await active.configure(
       {
         instructions: typeof req.instructions === "string" ? req.instructions : rootInstructions,
-        compaction: { enabled: true, backgroundTokens: 0 },
+        compaction: rootCompaction,
       },
       ctx,
     );
@@ -377,8 +405,10 @@ for await (const line of createInterface({ input: process.stdin })) {
 
 if (activeTurn) {
   activeTurn.cancelled = true;
-  await active.abort(ctx).catch(() => {});
+  await active.abort(ctx, { background: true }).catch(() => {});
   await activeTurn.done;
+} else {
+  await active.abort(ctx, { background: true }).catch(() => {});
 }
 await Promise.allSettled(
   [...runningByReqId.values()].map(async (entry) => {

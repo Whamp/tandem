@@ -1,6 +1,8 @@
 // Text survives image eviction. A missing or protected current frame suppresses all images.
+// A null/undefined/Infinity/"all" limit keeps every image in the conversation (append-only prefix caching).
 export function visualContext(messages, limit, hasFrame) {
-  let left = hasFrame ? limit : 0;
+  const unbounded = limit === null || limit === undefined || limit === Infinity || limit === "all";
+  let left = hasFrame ? (unbounded ? Infinity : limit) : 0;
   const copy = structuredClone(messages);
   for (const msg of copy.slice().reverse()) {
     if (!Array.isArray(msg.content)) continue;
@@ -13,7 +15,7 @@ export function visualContext(messages, limit, hasFrame) {
       .filter((part) => {
         if (part.type !== "image") return true;
         if (!left) return false;
-        left--;
+        if (Number.isFinite(left)) left--;
         return true;
       })
       .reverse();

@@ -40,6 +40,7 @@ from tandem.latency import RequestLatency
 from tandem.screenshot_recovery import ScreenshotRecovery
 from tandem.native_hub import NativeHub
 from tandem.planner_work import ReadBatch, consult, inspect_screen, read_provider
+from tandem.speculative import AdoptedPlan, SpeculativeOpen, matches_opened_target, replay_lines
 from tandem.control_updates import ControlUpdates
 from tandem.decisions import DecisionService, DesktopDecider
 from tandem.inputs import HeldInputs, changes_focus, execute_input, records_action
@@ -164,6 +165,7 @@ class _ExecutionReceipt:
     detail: str = ""
     mutated: bool = False
     opened: bool = False
+    opened_target: str = ""
     typed: bool = False
     blocked: bool = False
 
@@ -233,6 +235,7 @@ class ContinuousLoop:
         max_ticks: int = DEFAULT_MAX_TICKS,
         require_addressed_when_cold: bool = True,
         confirm: Confirmation | None = None,
+        speculative_branching: bool = False,
     ) -> None:
         self.planner = planner
         self.names = names
@@ -248,6 +251,7 @@ class ContinuousLoop:
         self.warm_window_s = warm_window_s
         self.max_ticks = max_ticks
         self.require_addressed_when_cold = require_addressed_when_cold
+        self.speculative_branching = speculative_branching
 
         self._bridge = _LoopSessionBridge(
             status=status,
@@ -278,6 +282,7 @@ class ContinuousLoop:
         self._earlier = EarlierScreens()
 
         self._active_batch: ReadBatch | None = None
+        self._active_spec: SpeculativeOpen | None = None
         self._active_task: asyncio.Task[None] | None = None
         self._pending_speech: tuple[str, int, bool] | None = None
         self._ticket: int = 0
@@ -362,6 +367,8 @@ class ContinuousLoop:
         self._ticket += 1
         self._speaking_hold = False
         self._pending_speech = None
+        if self._active_spec:
+            self._active_spec.task.cancel()
         await self.planner.interrupt()
         task = self._active_task
         if task is not None and not task.done():
@@ -381,6 +388,8 @@ class ContinuousLoop:
             self._speaking_hold = True
             if self._active_batch:
                 self._active_batch.cancel()
+            if self._active_spec:
+                self._active_spec.task.cancel()
             if self._latency and speech_start is not None:
                 self._latency.hold_ms = round((perf_counter() - speech_start) * 1000)
             await self.planner.interrupt()
@@ -702,6 +711,7 @@ class ContinuousLoop:
                     "ok",
                     mutated=cmd.verb in MUTATING,
                     opened=cmd.verb == "open",
+                    opened_target=str(cmd.args.get("text", "")) if cmd.verb == "open" else "",
                     typed=cmd.verb in {"type", "el_type"},
                 ),
                 None,
@@ -783,6 +793,7 @@ class ContinuousLoop:
             self._bridge.confirmations = record["confirmations"]
 
             receipts: list[_ExecutionReceipt] = []
+            pending_spec: AdoptedPlan | None = None
             repeat_line = ""
             repeat_count = 0
             error_streak = 0
@@ -837,6 +848,7 @@ class ContinuousLoop:
                 tick_lines: list[str] = []
                 tick_mutated = False
                 tick_opened = False
+                tick_opened_target = ""
                 reobserved = False
                 tick_had_native = False
                 tick_said = ""
@@ -848,15 +860,23 @@ class ContinuousLoop:
                 self._active_batch = batch
                 helpers = 0
                 previous_metrics = self.planner.last_metrics
+                active_spec: AdoptedPlan | None = None
+                if pending_spec is not None:
+                    candidate, pending_spec = pending_spec, None
+                    if matches_opened_target(view, candidate.target, self.names):
+                        active_spec = candidate
+                line_source = (
+                    replay_lines(active_spec.lines)
+                    if active_spec is not None
+                    else self.planner.stream_turn(
+                        prompt,
+                        system_prompt=self._system_prompt,
+                        frame=view.frame if view is not None else None,
+                        extra_frames=earlier_frames,
+                    )
+                )
                 try:
-                    async with aclosing(
-                        self.planner.stream_turn(
-                            prompt,
-                            system_prompt=self._system_prompt,
-                            frame=view.frame if view is not None else None,
-                            extra_frames=earlier_frames,
-                        )
-                    ) as line_stream:
+                    async with aclosing(line_source) as line_stream:
                         async for line in line_stream:
                             if cancelled():
                                 return
@@ -924,6 +944,7 @@ class ContinuousLoop:
                                 tick_mutated = True
                             if receipt.opened:
                                 tick_opened = True
+                                tick_opened_target = receipt.opened_target
                             if line.startswith("native "):
                                 tick_had_native = True
                             if line.startswith("say "):
@@ -935,13 +956,14 @@ class ContinuousLoop:
                                 reobserved = receipt.ok and receipt.mutated
                                 if cancelled():
                                     return
-                                # Pi Durable stores the conversation in its worker. A real
-                                # interrupt kills that worker, even after a successful open.
-                                finish = getattr(self.planner, "finish_before_replan", None)
-                                if finish is None:
-                                    await self.planner.interrupt()
-                                else:
-                                    await finish(line_stream)
+                                if active_spec is None:
+                                    # Pi Durable stores the conversation in its worker. A real
+                                    # interrupt kills that worker, even after a successful open.
+                                    finish = getattr(self.planner, "finish_before_replan", None)
+                                    if finish is None:
+                                        await self.planner.interrupt()
+                                    else:
+                                        await finish(line_stream)
                                 break
 
                     if batch.tasks:
@@ -953,34 +975,45 @@ class ContinuousLoop:
                 finally:
                     self._active_batch = None
                     await batch.close()
-                    metrics = self.planner.last_metrics
-                    if metrics is previous_metrics:
-                        metrics = TurnMetrics()
+                    if active_spec is not None:
+                        metrics = active_spec.metrics
+                    else:
+                        metrics = self.planner.last_metrics
+                        if metrics is previous_metrics:
+                            metrics = TurnMetrics()
 
-                    record["ticks"].append(
-                        {
-                            "tick": tick,
-                            "recalled": recovery.pending if recovery else None,
-                            "lines": tick_lines,
-                            "reobserved": reobserved,
-                            "first_token_ms": metrics.first_token_ms,
-                            "first_line_ms": metrics.first_line_ms,
-                            "turn_ms": metrics.turn_ms,
-                            "thread_turns": metrics.thread_turns,
-                            "thread_rotated": metrics.thread_rotated,
-                            "worker_id": metrics.worker_id,
-                            "compaction": metrics.compaction,
-                            "parallel_peak": batch.peak,
-                            "reads": batch.spans,
-                            "cached_tokens": metrics.cached_tokens,
-                            "input_tokens": metrics.input_tokens,
-                            "output_tokens": metrics.output_tokens,
-                            "reasoning_tokens": metrics.reasoning_tokens,
-                            "images": metrics.images,
-                            "sent_image": metrics.sent_image,
-                            "elapsed_ms": round((perf_counter() - tick_start) * 1000),
+                    tick_record: dict[str, Any] = {
+                        "tick": tick,
+                        "recalled": recovery.pending if recovery else None,
+                        "lines": tick_lines,
+                        "reobserved": reobserved,
+                        "first_token_ms": metrics.first_token_ms,
+                        "first_line_ms": metrics.first_line_ms,
+                        "turn_ms": metrics.turn_ms,
+                        "thread_turns": metrics.thread_turns,
+                        "thread_rotated": metrics.thread_rotated,
+                        "worker_id": metrics.worker_id,
+                        "compaction": metrics.compaction,
+                        "compaction_active": metrics.compaction_active,
+                        "compacted": metrics.compacted,
+                        "parallel_peak": batch.peak,
+                        "reads": batch.spans,
+                        "cached_tokens": metrics.cached_tokens,
+                        "input_tokens": metrics.input_tokens,
+                        "output_tokens": metrics.output_tokens,
+                        "reasoning_tokens": metrics.reasoning_tokens,
+                        "images": metrics.images,
+                        "sent_image": metrics.sent_image,
+                        "elapsed_ms": round((perf_counter() - tick_start) * 1000),
+                    }
+                    if active_spec is not None:
+                        tick_record["speculative_adopted"] = {
+                            "target": active_spec.target,
+                            "overlap_ms": active_spec.overlap_ms,
+                            "adopt_ms": active_spec.adopt_ms,
+                            "branch_ms": active_spec.branch_ms,
                         }
-                    )
+                    record["ticks"].append(tick_record)
 
                 if cancelled():
                     return
@@ -1031,11 +1064,36 @@ class ContinuousLoop:
                 # Wait briefly for visual feedback after desktop input (zero wait after native T3 receipts).
                 if tick_mutated and not tick_had_native:
                     timeout_s = POST_OPEN_CHANGE_TIMEOUT_S if tick_opened else POST_INPUT_CHANGE_TIMEOUT_S
+                    spec_open: SpeculativeOpen | None = None
+                    if (
+                        tick_opened
+                        and tick_opened_target
+                        and self.speculative_branching
+                        and hasattr(self.planner, "branch")
+                    ):
+                        latest_now = self.watcher.latest()
+                        if latest_now is None or latest_now.frame.seq <= before_seq:
+                            spec_open = SpeculativeOpen(
+                                self.planner, tick_opened_target, receipts, before_seq=before_seq
+                            )
+                            self._active_spec = spec_open
                     feedback_start = perf_counter()
-                    new_view = await self.watcher.wait_for_change(before_seq, timeout_s=timeout_s)
-                    record["ticks"][-1]["feedback_ms"] = round((perf_counter() - feedback_start) * 1000)
-                    if new_view is not None:
-                        view = new_view
+                    try:
+                        new_view = await self.watcher.wait_for_change(before_seq, timeout_s=timeout_s)
+                        record["ticks"][-1]["feedback_ms"] = round((perf_counter() - feedback_start) * 1000)
+                        if new_view is not None:
+                            view = new_view
+                        if spec_open is not None:
+                            pending_spec, spec_info = await spec_open.resolve(
+                                new_view, self.names, cancelled=cancelled, record=record
+                            )
+                            record["ticks"][-1]["speculative"] = spec_info
+                    finally:
+                        if spec_open is not None:
+                            if self._active_spec is spec_open:
+                                self._active_spec = None
+                            if pending_spec is None:
+                                await spec_open.close()
                     # wtype can span several repaints. The first changed frame may contain
                     # only the first few characters, even after the command has returned.
                     if any(r.typed for r in receipts):

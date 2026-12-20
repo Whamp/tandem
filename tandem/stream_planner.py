@@ -40,6 +40,8 @@ class TurnMetrics:
     thread_rotated: bool = False
     worker_id: str | None = None
     compaction: dict | None = None
+    compaction_active: bool = False
+    compacted: bool = False
 
 
 class LoopPlanner(Protocol):

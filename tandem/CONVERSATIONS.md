@@ -594,3 +594,63 @@ Pi Durable fork, default), `warm` (in-process isolated conversation), and `cold`
   isolated helper cost. Callers that need stateless zero-context analysis on
   expensive visual Turn-1 prompts can pass `helper_mode="warm"` (still in-process
   with 0 ms boot).
+
+### Unlimited image history, non-blocking background compaction, and speculative open branching
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner go-fast --scenario visual-history --image-history all
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner standard --scenario bg-compaction
+.venv/bin/python -m tandem.eval.concurrency --planner terra --scenario speculative-open --speculative
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner go-fast --scenario jev-branch-pick
+```
+
+Three follow-up architectural changes were implemented and measured live across
+all three planners (16 rows appended to [concurrency.jsonl](eval/replays/concurrency.jsonl)):
+
+1. **Unlimited image history (`image_history=None` / `--image-history all`):**
+   Evicting image `N-2` on Turn `N` mutates an earlier user message in the
+   prefix, invalidating the provider's prompt cache on every turn from Turn 3
+   onward. Keeping every screenshot in the append-only conversation (and
+   eliding duplicate uploads with `hasFrame: true` when a frame is unchanged)
+   preserves prefix caching until Pi Durable's compaction summarizes older
+   turns and drops their images automatically.
+2. **Non-blocking background compaction in Pi Durable:** Removed
+   `backgroundTokens: 0` from [worker.mjs](../durable/worker.mjs) so Pi Durable
+   runs its built-in background compaction policy (`reserveTokens=16384`,
+   `keepRecentTokens=20000`, `backgroundTokens=32768`; configurable context
+   windows: `272,000` on Terra, `131,072` on Go/Fireworks) while active turns
+   keep streaming without pausing.
+3. **Speculative open branching in `ContinuousLoop` (`tandem/speculative.py`):**
+   When `speculative_branching=True` and `open "App"` executes with a pending
+   window launch, Tandem starts a `DurablePlanner.branch()` concurrently with
+   `wait_for_change()`. A deterministic ~0 ms window matcher adopts the winning
+   fork (~1 ms) when the expected window opens without a blocking dialog, or
+   discards the fork immediately on popup/mismatch without polluting the root
+   session.
+
+#### Visual history: `--image-history 2` vs `--image-history all` (6 turns, 5 distinct screens + 1 unchanged frame)
+
+| Planner | `images-2` (Turns 3–6 cache · recall · wall · base USD) | `images-all` (Turns 3–6 cache · recall · wall · base USD) | Delta |
+| --- | --- | --- | --- |
+| Go Fast | 0.0% · 0/4 (fail) · 3.63 s · $0.00150 | **72.4%** · **4/4 (pass)** · **3.36 s** · **$0.00088** | **-41% cost, -7% time** |
+| Fireworks Standard | 0.0% · 0/4 (fail) · 6.52 s · $0.00081 | **58.1%** · **4/4 (pass)** · **6.21 s** · **$0.00054** | **-34% cost, -5% time** |
+| Terra | 0.0% · 1/4 (fail) · 11.24 s · $0.00375 | **49.5%** (97% T5, 79% T6) · **4/4 (pass)** · **9.48 s** · **$0.00355** | **-5% cost, -16% time** |
+
+#### Non-blocking background compaction (`bg-compaction`) and speculative open (`speculative-open`, 600 ms Write launch)
+
+| Planner | `bg-compaction` (6 turns) | `speculative-open` baseline (T1 / wall / USD) | `speculative-open` speculative (T1 / wall / USD) |
+| --- | --- | --- | --- |
+| Go Fast | **Pass (3/3 facts)** · bg on T2, T3 ran 446 ms unblocked, compacted T4 · 2.99 s | 2.32 s / 3.77 s · $0.00094 | **1.90 s / 3.16 s (-611 ms)** · overlap 602 ms, adopt 1 ms · $0.00104 |
+| Fireworks Standard | **Pass (3/3 facts)** · 2 bg compactions, images 3→2, zero stall · 6.24 s | 4.76 s / 7.07 s · $0.00071 | **3.51 s / 5.11 s (-1.96 s)** · overlap 601 ms, adopt 2 ms · **$0.00037 (-48%)** |
+| Terra | **Pass (3/3 facts)** · bg on T2, T3 ran 1.60 s unblocked, compacted T4 (98% T6 cache) · 11.12 s | 5.94 s / 9.13 s · $0.00306 | **4.50 s / 7.84 s (-1.29 s)** · overlap 602 ms, adopt 1 ms · $0.00409 |
+
+#### Branch selection: deterministic code vs Jev 1.16 visual choice (`jev-branch-pick`)
+
+- **Deterministic window matching (`matches_opened_target`):** **0 ms**, **$0**,
+  exact whenever Hyprland window class/title or accessibility metadata
+  distinguishes the outcome (app opens, focus switches, dialogs).
+- **Jev 1.16 (`typesafe/jev-1.16` on OpenRouter with 640×320 JPEG frames):**
+  **3/3 accurate** (`write_ready`, `popup_blocking`, `wrong_app`), **195–204 ms
+  warm** (414 ms cold), **$0.000059 total (~$0.00002/call)**. Use deterministic
+  code whenever window metadata settles the branch; reserve Jev for ambiguous
+  same-window visual outcomes where ~200 ms still beats a full planner replan.

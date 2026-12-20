@@ -24,7 +24,8 @@ from freefall.elements import ElementTable
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import Frame
 from tandem.continuous import ContinuousLoop
-from tandem.durable_planner import HELPER_MODES
+from tandem.decisions import DecisionService, DesktopDecider
+from tandem.durable_planner import HELPER_MODES, parse_image_history
 from tandem.eval.vision_cost import estimate
 from tandem.eval.vm.compare import MODELS, create_planner
 from tandem.native_apps import CalendarProvider, DoneProvider, EmailProvider, SpotifyProvider
@@ -165,7 +166,17 @@ SUBAGENT_TIERS: dict[str, int] = {
     "subagents-6": 6,
 }
 
-ALL_SCENARIOS = (*READ_TIERS.keys(), *SUBAGENT_TIERS.keys(), "skydive-brief", "fork-context", "fork-continue")
+ALL_SCENARIOS = (
+    *READ_TIERS.keys(),
+    *SUBAGENT_TIERS.keys(),
+    "skydive-brief",
+    "fork-context",
+    "fork-continue",
+    "visual-history",
+    "bg-compaction",
+    "speculative-open",
+    "jev-branch-pick",
+)
 
 
 class TimedFixtureApp:
@@ -287,13 +298,15 @@ def _render_surface_jpeg(header: str, body: str = "") -> bytes:
 class FakeDesktopSurface:
     """Simulated Hyprland + Write desktop surface for end-to-end Skydive drafting workflows."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, open_delay_s: float = 0.0) -> None:
         self.active_app = "terminal"
         self.write_buffer = ""
         self.opened_apps: list[str] = []
         self.typed_chunks: list[str] = []
         self._select_all = False
         self._seq = 1
+        self._open_delay_s = open_delay_s
+        self._pending_open: str | None = None
 
     def snapshot(self, *_args: Any, **_kwargs: Any) -> Snapshot:
         is_write = self.active_app == "Write"
@@ -332,17 +345,37 @@ class FakeDesktopSurface:
             rows.append({"address": "0x200", "class": "omawrite", "title": "Write"})
         return rows
 
+    async def wait_for_change(self, before_seq: int, timeout_s: float = 0.45) -> Snapshot:
+        del before_seq, timeout_s
+        if self._pending_open is not None:
+            pending, self._pending_open = self._pending_open, None
+            if self._open_delay_s > 0:
+                await asyncio.sleep(self._open_delay_s)
+            self.active_app = pending
+            if pending == "Write" and "Write" not in self.opened_apps:
+                self.opened_apps.append("Write")
+            self._seq += 1
+        return self.snapshot()
+
     async def dispatch(self, cmd: Any, *args: Any) -> None:
-        self._seq += 1
         if cmd.verb == "open":
             target = str(cmd.args.get("text") or cmd.args.get("target") or "")
             if "write" in target.lower() or target == "Window 0x200":
+                if self._open_delay_s > 0:
+                    self._pending_open = "Write"
+                    return
                 self.active_app = "Write"
                 if "Write" not in self.opened_apps:
                     self.opened_apps.append("Write")
             elif "terminal" in target.lower() or target == "Window 0x100":
+                if self._open_delay_s > 0:
+                    self._pending_open = "terminal"
+                    return
                 self.active_app = "terminal"
-        elif cmd.verb == "press":
+            self._seq += 1
+            return
+        self._seq += 1
+        if cmd.verb == "press":
             keys = [str(k).lower() for k in (cmd.args.get("keys") or ())]
             if self.active_app == "Write" and keys in (["backspace"], ["delete"], ["del"]):
                 self.write_buffer = ""
@@ -774,11 +807,356 @@ async def run_fork_continue(planner: Any, route: str) -> dict[str, Any]:
     }
 
 
+def _render_card_frame(title: str, body: str, seq: int, accent: tuple[int, int, int]) -> Frame:
+    img = Image.new("RGB", (640, 320), (246, 247, 250))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((0, 0, 640, 44), fill=accent)
+    draw.text((16, 14), title, fill=(255, 255, 255))
+    draw.rectangle((16, 62, 624, 300), fill=(255, 255, 255), outline=(190, 195, 205))
+    draw.text((28, 84), body, fill=(20, 24, 32))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    return Frame(buf.getvalue(), 640, 320, perf_counter(), seq=seq, label=title, meta={"password": False})
+
+
+async def run_visual_history(planner: Any, route: str, *, image_history: int | None) -> dict[str, Any]:
+    """Compare unlimited image retention vs capped image history on a 6-turn visual session."""
+    system_prompt = (
+        "You are Tandem, a visual desktop assistant. Read screenshots carefully and answer concisely in plain text."
+    )
+    f1 = _render_card_frame("Dashboard", "PROJECT CODE: KESTREL-81\nQ4 REVENUE: $48,200", 1, (32, 74, 135))
+    f2 = _render_card_frame("Calendar", "10:30 Design Sync\nRoom: Maple\nHost: Dana", 2, (46, 125, 50))
+    f3 = _render_card_frame("Email", "From: Priya Nair\nSubject: Shader export v4\nStatus: Approved", 3, (123, 31, 162))
+    f4 = _render_card_frame("Files", "Current path:\n/home/will/renders/v4.exr\nSize: 184 MB", 4, (191, 54, 12))
+    f5 = _render_card_frame("Write", "Draft notes — waiting for summary...", 5, (55, 71, 79))
+
+    turns = [
+        (f1, "Inspect this dashboard screenshot and remember its project code and revenue. Reply READY."),
+        (f2, "Inspect this calendar screenshot and remember the meeting time. Reply READY."),
+        (f3, "Inspect this email screenshot and remember the sender name and subject. Reply READY."),
+        (f4, "Inspect this Files screenshot and remember the exact file path. Reply READY."),
+        (f4, "The screen has not changed. What file path is currently shown? Reply briefly."),
+        (
+            f5,
+            "Recall all four items from the earlier screenshots in one concise line: "
+            "1) project code, 2) meeting time, 3) email sender, 4) file path.",
+        ),
+    ]
+    calls: list[dict[str, Any]] = []
+    workers: set[str | None] = set()
+    replies: list[str] = []
+    wall_start = perf_counter()
+    try:
+        for idx, (frame, prompt) in enumerate(turns, start=1):
+            t0 = perf_counter()
+            lines = [line async for line in planner.stream_turn(prompt, system_prompt=system_prompt, frame=frame)]
+            dt = round((perf_counter() - t0) * 1000)
+            m = planner.last_metrics
+            workers.add(m.worker_id)
+            replies.append(" ".join(lines))
+            calls.append(
+                {
+                    "turn": idx,
+                    **token_counts(m),
+                    "images": m.images,
+                    "sent_image": m.sent_image,
+                    "elapsed_ms": dt,
+                    "first_token_ms": m.first_token_ms,
+                }
+            )
+    finally:
+        await planner.close()
+
+    wall_ms = round((perf_counter() - wall_start) * 1000)
+    final = replies[-1].lower() if replies else ""
+    expected = ("kestrel-81", "10:30", "priya", "/home/will/renders/v4.exr")
+    missing = [tok for tok in expected if tok not in final]
+    later_calls = calls[2:]  # Turns 3..6 are where image_history=2 evicts earlier images
+    later_in = sum(c["input_tokens"] or 0 for c in later_calls)
+    later_cached = sum(c["cached_tokens"] or 0 for c in later_calls)
+    cache_pct_t3_t6 = round((later_cached / later_in) * 100, 1) if later_in else 0.0
+    rate_key = "pi" if route == "terra" else route
+    costs = [estimate(rate_key, c) for c in calls]
+    return {
+        "study": "concurrency",
+        "scenario": "visual-history",
+        "route": route,
+        "mode": "images-all" if image_history is None else f"images-{image_history}",
+        "image_history": "all" if image_history is None else image_history,
+        "correct": not missing and "/home/will/renders/v4.exr" in (replies[4].lower() if len(replies) > 4 else ""),
+        "missing": missing,
+        "one_worker": len(workers) == 1 and None not in workers,
+        "passed": not missing and len(workers) == 1 and None not in workers,
+        "cache_pct_t3_t6": cache_pct_t3_t6,
+        "per_turn": calls,
+        "wall_ms": wall_ms,
+        "planner_calls": len(calls),
+        "usage": totals(calls),
+        "base_usd": None if None in costs else round(sum(costs), 8),
+    }
+
+
+async def run_bg_compaction(planner: Any, route: str) -> dict[str, Any]:
+    """Verify non-blocking Pi Durable background compaction live while turns keep running."""
+    system_prompt = (
+        "You are Tandem, a visual desktop assistant. Follow instructions directly and remember earlier facts."
+    )
+    f1 = _render_card_frame("Project Spec", "CODENAME: ANCHOR-94\nBUDGET CAP: $3,750\nROOM: CEDAR", 1, (30, 80, 140))
+    f2 = _render_card_frame("Build Log", "Build #418 passed on desktop.\nLatency: 92 ms.", 2, (40, 110, 60))
+    f3 = _render_card_frame("Notes", "Keep working through checklist items without pausing.", 3, (100, 60, 130))
+    f4 = _render_card_frame("Editor", "Ready for final verification.", 4, (60, 70, 80))
+
+    filler = "Context detail: " + " ".join(f"item-{i}=verified" for i in range(1, 70))
+    turns = [
+        (f1, f"Remember the screenshot facts (codename ANCHOR-94, budget $3,750, room Cedar). {filler}\nReply T1 OK."),
+        (f2, f"Note the build log and continue. {filler}\nReply T2 OK."),
+        (f3, f"Continue tracking progress. {filler}\nReply T3 OK."),
+        (f3, f"Quick status check without waiting. {filler}\nReply T4 OK."),
+        (f4, "Reply T5 OK."),
+        (f4, "From your memory or compacted summary, state the project codename, budget cap, and room."),
+    ]
+    calls: list[dict[str, Any]] = []
+    compaction_calls: list[dict[str, Any]] = []
+    workers: set[str | None] = set()
+    replies: list[str] = []
+    bg_seen_active = False
+    compacted_seen = False
+    wall_start = perf_counter()
+    try:
+        for idx, (frame, prompt) in enumerate(turns, start=1):
+            if idx == len(turns) and bg_seen_active and not compacted_seen:
+                # Give an in-flight background summary a short beat before the final verification turn.
+                await asyncio.sleep(2.5)
+            t0 = perf_counter()
+            lines = [line async for line in planner.stream_turn(prompt, system_prompt=system_prompt, frame=frame)]
+            dt = round((perf_counter() - t0) * 1000)
+            m = planner.last_metrics
+            workers.add(m.worker_id)
+            replies.append(" ".join(lines))
+            bg_seen_active |= m.compaction_active
+            compacted_seen |= m.compacted
+            if m.compaction:
+                compaction_calls.append(m.compaction)
+            calls.append(
+                {
+                    "turn": idx,
+                    **token_counts(m),
+                    "images": m.images,
+                    "compaction_active": m.compaction_active,
+                    "compacted": m.compacted,
+                    "compaction": m.compaction,
+                    "elapsed_ms": dt,
+                }
+            )
+    finally:
+        await planner.close()
+
+    wall_ms = round((perf_counter() - wall_start) * 1000)
+    final = _normalize_money(replies[-1]) if replies else ""
+    missing = [tok for tok in ("anchor-94", "3750", "cedar") if tok not in final]
+    one_worker = len(workers) == 1 and None not in workers
+    all_usage = [*calls, *compaction_calls]
+    rate_key = "pi" if route == "terra" else route
+    costs = [estimate(rate_key, c) for c in all_usage]
+    return {
+        "study": "concurrency",
+        "scenario": "bg-compaction",
+        "route": route,
+        "mode": "bg-compaction",
+        "correct": not missing,
+        "missing": missing,
+        "one_worker": one_worker,
+        "bg_seen_active": bg_seen_active,
+        "compacted_seen": compacted_seen,
+        "compaction_events": len(compaction_calls),
+        "passed": not missing and one_worker and (bg_seen_active or compacted_seen),
+        "per_turn": calls,
+        "wall_ms": wall_ms,
+        "planner_calls": len(calls),
+        "usage": totals(all_usage),
+        "base_usd": None if None in costs else round(sum(costs), 8),
+    }
+
+
+async def run_speculative_open(
+    planner: Any, route: str, *, speculative: bool, open_delay_s: float = 0.6
+) -> dict[str, Any]:
+    """Compare ContinuousLoop with and without speculative branching across a 600ms app-open wait."""
+    surface = FakeDesktopSurface(open_delay_s=open_delay_s)
+    t3_stub = T3Code()
+    t3_stub.binary = None
+    t3_stub.bridge = None
+    t3_stub.http_url = None
+    hub = NativeHub(t3_client=t3_stub, providers=[])
+    watcher = Mock()
+    watcher.stop = AsyncMock()
+    watcher.focus_since = 0
+    watcher.ready_for_text = AsyncMock(return_value=True)
+    watcher.latest.side_effect = surface.snapshot
+    watcher.refresh_now = AsyncMock(side_effect=surface.snapshot)
+    watcher.windows.side_effect = surface.windows
+    watcher.wait_for_change = AsyncMock(side_effect=surface.wait_for_change)
+
+    async def confirm_write(summary: str) -> bool:
+        raw = summary.split(" (", 1)[0].strip()
+        cmd = parse_line(raw)
+        if not isinstance(cmd, Command):
+            return False
+        if cmd.verb == "open":
+            return True
+        if surface.active_app != "Write":
+            return False
+        if cmd.verb == "type":
+            return True
+        if cmd.verb == "press":
+            keys = {str(k).lower() for k in (cmd.args.get("keys") or ())}
+            return keys in ({"control", "a"}, {"backspace"}, {"delete"})
+        return False
+
+    traces: list[dict[str, Any]] = []
+    loop = ContinuousLoop(
+        planner=planner,
+        names={"write": "omawrite"},
+        live=True,
+        drive=True,
+        stop=KillSwitch(),
+        native_hub=hub,
+        watcher=watcher,
+        status=lambda _: None,
+        on_trace=lambda _, trace: traces.append(trace),
+        confirm=confirm_write,
+        require_addressed_when_cold=False,
+        speculative_branching=speculative,
+    )
+    requests = (
+        'Open Write and type exactly: "Release v2.4 approved — $1,850 budget." Then reply done.',
+        'Replace the entire document text in Write with: "Release v2.4 approved — $1,950 budget." '
+        "Select all with ctrl+a, type the new line, and reply done.",
+    )
+    turn1_buf = ""
+    wall_start = perf_counter()
+    try:
+
+        async def fake_active_window() -> dict[str, Any]:
+            return surface.snapshot().window
+
+        with (
+            patch("tandem.continuous.execute_input", side_effect=surface.dispatch),
+            patch("tandem.screen.active_window", side_effect=fake_active_window),
+        ):
+            await loop.submit_speech(requests[0], wait=True)
+            turn1_buf = surface.write_buffer
+            await loop.submit_speech(requests[1], wait=True)
+    finally:
+        await loop.stop_all()
+    wall_ms = round((perf_counter() - wall_start) * 1000)
+
+    ticks = [t for tr in traces for t in tr["ticks"]]
+    helpers = [h for tr in traces for h in tr.get("helpers", [])]
+    calls = [*ticks, *helpers, *(t["compaction"] for t in ticks if t.get("compaction"))]
+    rate_key = "pi" if route == "terra" else route
+    costs = [estimate(rate_key, c) for c in calls]
+    t1_norm = _normalize_money(turn1_buf)
+    t2_norm = _normalize_money(surface.write_buffer)
+    correct = "release v2.4 approved" in t1_norm and "1850" in t1_norm and "1950" in t2_norm and "1850" not in t2_norm
+    workers = {t.get("worker_id") for t in ticks if t.get("worker_id")}
+    one_worker = len(workers) == 1
+    adopted = [t["speculative"] for t in ticks if (t.get("speculative") or {}).get("status") == "adopted"]
+    discarded = [t["speculative"] for t in ticks if (t.get("speculative") or {}).get("status") == "discarded"]
+    return {
+        "study": "concurrency",
+        "scenario": "speculative-open",
+        "route": route,
+        "mode": "speculative" if speculative else "baseline",
+        "open_delay_ms": round(open_delay_s * 1000),
+        "correct": correct,
+        "one_worker": one_worker,
+        "adopted_count": len(adopted),
+        "discarded_count": len(discarded),
+        "speculative_events": [t["speculative"] for t in ticks if t.get("speculative")],
+        "passed": correct and one_worker and (not speculative or len(adopted) >= 1),
+        "wall_ms": wall_ms,
+        "request_ms": [t["total_after_detection_ms"] for t in traces],
+        "planner_calls": len(ticks),
+        "usage": totals(calls),
+        "base_usd": None if None in costs else round(sum(costs), 8),
+    }
+
+
+async def run_jev_branch_pick() -> dict[str, Any]:
+    """Benchmark Jev 1.16 visual branch selection latency, accuracy, and cost vs 0 ms deterministic matching."""
+    from freefall.decide.base import Question
+
+    write_frame = _render_card_frame("Write", "Untitled document (cursor focused)", 1, (45, 75, 115))
+    popup_frame = _render_card_frame("Notification — Error", "Disk quota warning\n[ OK ]", 2, (190, 40, 40))
+    wrong_frame = _render_card_frame("Calculator", "0", 3, (50, 50, 55))
+    cases = [
+        ("write_ready", write_frame),
+        ("popup_blocking", popup_frame),
+        ("wrong_app", wrong_frame),
+    ]
+    q = Question(
+        "branch_outcome",
+        "choice",
+        "We just ran `open Write`. Which outcome matches this screenshot?",
+        options=("write_ready", "popup_blocking", "wrong_app"),
+    )
+    service = DecisionService(proxied=True)
+    record: dict[str, Any] = {}
+    decider = DesktopDecider(record, service)
+    rows: list[dict[str, Any]] = []
+    try:
+        await service.start()
+        for expected, frame in cases:
+            t0 = perf_counter()
+            (ans,) = await decider.decide([q], text="Expected app: Write", images=[frame])
+            dt = round((perf_counter() - t0) * 1000)
+            rows.append(
+                {
+                    "expected": expected,
+                    "picked": ans.choice,
+                    "probability": ans.probability,
+                    "correct": ans.choice == expected,
+                    "elapsed_ms": dt,
+                }
+            )
+    finally:
+        await service.close()
+    costs = [c.get("reported_usd") for c in record.get("decision_calls", []) if c.get("reported_usd") is not None]
+    return {
+        "study": "concurrency",
+        "scenario": "jev-branch-pick",
+        "route": "jev-1.16",
+        "mode": "visual-choice",
+        "correct": all(r["correct"] for r in rows),
+        "accuracy": f"{sum(r['correct'] for r in rows)}/{len(rows)}",
+        "rows": rows,
+        "median_ms": sorted(r["elapsed_ms"] for r in rows)[len(rows) // 2],
+        "reported_usd": round(sum(costs), 8) if costs else None,
+        "passed": all(r["correct"] for r in rows),
+    }
+
+
 async def run_scenario(
-    planner: Any, route: str, scenario: str, *, serial: bool = False, helper_mode: str = "fork"
+    planner: Any,
+    route: str,
+    scenario: str,
+    *,
+    serial: bool = False,
+    helper_mode: str = "fork",
+    image_history: int | None = None,
+    speculative: bool = False,
 ) -> dict[str, Any]:
     if scenario == "fork-continue":
         return await run_fork_continue(planner, route)
+    if scenario == "visual-history":
+        return await run_visual_history(planner, route, image_history=image_history)
+    if scenario == "bg-compaction":
+        return await run_bg_compaction(planner, route)
+    if scenario == "speculative-open":
+        return await run_speculative_open(planner, route, speculative=speculative)
+    if scenario == "jev-branch-pick":
+        return await run_jev_branch_pick()
     gate = asyncio.Semaphore(1) if serial else None
     active_planner = SerializedPlannerProxy(planner, gate) if (serial and gate is not None) else planner
     surface = FakeDesktopSurface()
@@ -910,13 +1288,53 @@ def main() -> None:
         default="fork",
         help="Subagent execution mode: fork (in-process Pi Durable fork), warm (in-process isolated), or cold (new Node process)",
     )
+    parser.add_argument(
+        "--image-history",
+        default=None,
+        help="Override image history ('all' for unlimited, or nonnegative integer)",
+    )
+    parser.add_argument(
+        "--speculative",
+        action="store_true",
+        help="Enable speculative branching during app-open waits in ContinuousLoop",
+    )
     args = parser.parse_args()
+    if args.scenario == "jev-branch-pick":
+        print(json.dumps(asyncio.run(run_jev_branch_pick())))
+        return
+
+    if args.image_history is not None:
+        img_history = parse_image_history(args.image_history)
+    elif args.scenario in ("visual-history", "bg-compaction", "speculative-open"):
+        img_history = None
+    elif args.scenario == "skydive-brief":
+        img_history = 1
+    else:
+        img_history = 0
+
+    compaction = None
+    if args.scenario == "bg-compaction":
+        if args.planner == "terra":
+            # 272,000 contextWindow -> blocking=8,000, background=2,000, keepRecent=500
+            compaction = {"reserveTokens": 264000, "backgroundTokens": 6000, "keepRecentTokens": 500}
+        else:
+            # 131,072 contextWindow -> blocking=7,072, background=2,072, keepRecent=500
+            compaction = {"reserveTokens": 124000, "backgroundTokens": 5000, "keepRecentTokens": 500}
+
     with tempfile.TemporaryDirectory() as cwd:
-        planner = create_planner(args.planner, cwd, image_history=1 if args.scenario == "skydive-brief" else 0)
+        planner = create_planner(args.planner, cwd, image_history=img_history, compaction=compaction)
         if hasattr(planner, "helper_mode"):
             planner.helper_mode = args.helper_mode
         result = asyncio.run(
-            run_scenario(planner, args.planner, args.scenario, serial=args.serial, helper_mode=args.helper_mode)
+            run_scenario(
+                planner,
+                args.planner,
+                args.scenario,
+                serial=args.serial,
+                helper_mode=args.helper_mode,
+                image_history=img_history,
+                speculative=args.speculative,
+            )
         )
     print(json.dumps(result))
 

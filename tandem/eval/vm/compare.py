@@ -35,12 +35,24 @@ Calculator is installed. Verify the result before saying done.
 """.strip()
 
 
-def create_planner(name: str, workdir: str, *, image_history: int = 0) -> LoopPlanner | None:
+def create_planner(
+    name: str,
+    workdir: str,
+    *,
+    image_history: int | None = 0,
+    compaction: dict | None = None,
+) -> LoopPlanner | None:
     """Keep credentials, provider transport and fresh conversation state on the host."""
     if name == "scripted":
         return None
     provider = "openai" if name == "terra" else "fireworks" if name in FIREWORKS_MODELS else "go"
-    return DurablePlanner(provider, MODELS[name], cwd=workdir, image_history=image_history)
+    return DurablePlanner(
+        provider,
+        MODELS[name],
+        cwd=workdir,
+        image_history=image_history,
+        compaction=compaction,
+    )
 
 
 async def plan_turn(planner: LoopPlanner, event: dict, display: Display) -> dict:

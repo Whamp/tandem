@@ -25,7 +25,7 @@ from tandem.continuous import ContinuousLoop
 from tandem.latency import RequestLatency
 from tandem.decisions import DecisionService
 from tandem.desktop import assist
-from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner
+from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner, parse_image_history
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.eval.traces import recording, trace_bucket
 from tandem.feedback import remember
@@ -495,8 +495,8 @@ async def run_voice(args: argparse.Namespace) -> None:
         use_continuous = args.planner != "local" and not getattr(args, "legacy_loop", False)
         go_model = DEEPSEEK + "-fast" if use_continuous and getattr(args, "go_fast", None) is not False else DEEPSEEK
         fireworks_model = FIREWORKS_MODELS[getattr(args, "fireworks_tier", None) or "standard"]
-        history = getattr(args, "image_history", None)
-        if history is None:
+        history = getattr(args, "image_history", DEFAULT_IMAGE_HISTORY)
+        if history == "unset":
             history = DEFAULT_IMAGE_HISTORY
         if args.planner == "terra":
             if use_continuous and getattr(args, "terra_transport", "pi") == "pi":
@@ -701,18 +701,21 @@ def main() -> None:
     )
     parser.add_argument(
         "--image-history",
-        type=int,
-        help="Maximum screenshots per Pi Durable request including the latest (default: 2, 0 disables planner images)",
+        default="unset",
+        help="Maximum screenshots per Pi Durable request (default: 2, 'all' keeps every image, 0 disables images)",
     )
     args = parser.parse_args()
-    if args.image_history is not None:
+    if args.image_history != "unset":
+        try:
+            args.image_history = parse_image_history(args.image_history)
+        except ValueError:
+            parser.error("--image-history requires a nonnegative count or 'all'")
         if (
-            args.image_history < 0
-            or args.legacy_loop
+            args.legacy_loop
             or args.planner not in ("terra", "go", "fireworks")
             or (args.planner == "terra" and args.terra_transport != "pi")
         ):
-            parser.error("--image-history requires a nonnegative count and a Pi Durable planner")
+            parser.error("--image-history requires a nonnegative count or 'all' and a Pi Durable planner")
         if args.vision and args.image_history == 0:
             parser.error("--vision conflicts with --image-history 0")
     if args.fireworks_tier and (args.planner != "fireworks" or args.legacy_loop):

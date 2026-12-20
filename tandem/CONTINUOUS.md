@@ -170,10 +170,18 @@ sibling forks. It returns untrusted text and cannot operate the desktop.
 concurrent speculative branches inside the same worker, promote a winning fork
 to become the active conversation (restoring root compaction and instructions),
 and continue normal streaming turns directly from that fork while releasing
-rejected sibling branches. With explicit `--jev-screen`, the planner can use
-`inspect` alongside these reads to ask Jev about a blocking dialog, input focus
-and completion in one request. The answers are advisory. No confidence score
-grants permission to act.
+rejected sibling branches. `ContinuousLoop(..., speculative_branching=True)`
+wires this into `open "App"` via [speculative.py](speculative.py), overlapping
+next-tick planning with app-launch waits and adopting the branch (~1 ms) only
+when deterministic window matching confirms the target app opened cleanly.
+Pi Durable now also enables non-blocking background compaction by default
+(`backgroundTokens=32768`, `reserveTokens=16384`, `keepRecentTokens=20000`) and
+supports unlimited image retention (`image_history=None` / `--image-history all`)
+to keep the prompt prefix append-only and cache-hot until background compaction
+rolls older turns and screenshots into a text summary. With explicit
+`--jev-screen`, the planner can use `inspect` alongside these reads to ask Jev
+about a blocking dialog, input focus and completion in one request. The answers
+are advisory. No confidence score grants permission to act.
 
 Voice traces report the session and worker IDs, turn numbers, read spans,
 peak concurrency and usage for the planner, subagents and decisions.

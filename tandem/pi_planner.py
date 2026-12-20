@@ -260,6 +260,10 @@ class PiRpcPlanner:
         with suppress(ProviderError, OSError):
             await transport.send({"id": f"abort-{self._req_seq}", "type": "abort"})
 
+    def _extra_prompt_fields(self, frame: Frame | None) -> dict[str, Any]:
+        del frame
+        return {}
+
     async def stream_turn(
         self,
         text: str,
@@ -292,7 +296,12 @@ class PiRpcPlanner:
 
         self._req_seq += 1
         req_id = f"req-{self._req_seq}"
-        payload: dict[str, Any] = {"id": req_id, "type": "prompt", "message": text}
+        payload: dict[str, Any] = {
+            "id": req_id,
+            "type": "prompt",
+            "message": text,
+            **self._extra_prompt_fields(frame),
+        }
         if images:
             payload["images"] = images
 
@@ -368,6 +377,8 @@ class PiRpcPlanner:
                         metrics.output_tokens = usage.get("output")
                         metrics.reasoning_tokens = usage.get("reasoningTokens", usage.get("reasoning"))
                         metrics.images = msg.get("images", metrics.images)
+                    metrics.compaction_active = bool(msg.get("compactionActive", False))
+                    metrics.compacted = bool(msg.get("compacted", False))
                     if msg.get("stopReason") == "error":
                         err = str(msg.get("errorMessage") or "unknown provider error")
                         await self.close()

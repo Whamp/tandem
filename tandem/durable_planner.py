@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import shutil
 from collections.abc import AsyncGenerator, Callable
 from contextlib import suppress
@@ -18,6 +19,23 @@ from tandem.stream_planner import TurnMetrics, _clean_line
 DEFAULT_IMAGE_HISTORY = 2
 HELPER_MODES = ("fork", "warm", "cold")
 WORKER = Path(__file__).with_name("durable") / "worker.mjs"
+
+
+def parse_image_history(value: str | int | None) -> int | None:
+    """Parse an image history setting: 'all'/'unlimited'/None -> unlimited, else nonnegative int."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        if value < 0:
+            raise ValueError("Image history must be nonnegative")
+        return value
+    cleaned = value.strip().lower()
+    if cleaned in ("all", "unlimited", "none"):
+        return None
+    parsed = int(cleaned)
+    if parsed < 0:
+        raise ValueError("Image history must be nonnegative")
+    return parsed
 
 
 def _metrics_from_usage(metrics: TurnMetrics, record: dict[str, Any]) -> None:
@@ -162,7 +180,13 @@ class DurableFork:
         self.closed = False
         self.last_metrics = TurnMetrics()
 
-    async def ask(self, text: str, *, frame: Frame | None = None) -> str:
+    async def ask(
+        self,
+        text: str,
+        *,
+        frame: Frame | None = None,
+        preserve_images: bool = True,
+    ) -> str:
         """Run one turn on this fork while retaining its conversation state."""
         if self.adopted or self.closed:
             raise ProviderError("Cannot ask on an adopted or closed fork")
@@ -174,6 +198,7 @@ class DurableFork:
             inherit_context=self._inherit_context,
             keep=True,
             at=self._at,
+            preserve_images=preserve_images,
         )
         self.fork_id = fork_id
         self._at = None
@@ -259,14 +284,15 @@ class DurablePlanner(PiRpcPlanner):
         model: str,
         *,
         cwd: str | None,
-        image_history: int = DEFAULT_IMAGE_HISTORY,
+        image_history: int | None = DEFAULT_IMAGE_HISTORY,
         thinking: str = "low",
         helper_mode: str = "fork",
+        compaction: dict[str, Any] | None = None,
         transport_factory: Callable[[list[str], str | None], RpcTransport] | None = None,
         turn_timeout_s: float = 45.0,
     ) -> None:
-        if image_history < 0:
-            raise ValueError("Image history must be nonnegative")
+        if image_history is not None and image_history < 0:
+            raise ValueError("Image history must be nonnegative or None")
         if provider not in ("go", "fireworks", "openai"):
             raise ValueError("Unsupported provider")
         if provider != "openai" and thinking not in ("low", "medium", "high", "max"):
@@ -291,11 +317,13 @@ class DurablePlanner(PiRpcPlanner):
         }.get((provider, model))
         self.name = f"pi-durable:{provider}/{model}"
         self.image_history = image_history
-        self.supports_images = image_history > 0
+        self.supports_images = image_history is None or image_history > 0
         self.helper_mode = helper_mode
+        self.compaction = dict(compaction) if compaction is not None else None
         self._fork_seq: int = 0
         self._start_lock = asyncio.Lock()
         self._active_frame_jpeg: bytes | None = None
+        self._last_frame_password: bool = False
 
     def _next_fork_id(self) -> str:
         self._fork_seq += 1
@@ -306,7 +334,15 @@ class DurablePlanner(PiRpcPlanner):
             raise ProviderError("Install Node and run npm ci --prefix tandem/durable")
 
     def _argv(self, system_prompt: str) -> list[str]:
-        return ["node", str(WORKER), self.provider, self.model, self.thinking, str(self.image_history), system_prompt]
+        limit_arg = "all" if self.image_history is None else str(self.image_history)
+        argv = ["node", str(WORKER), self.provider, self.model, self.thinking, limit_arg, system_prompt]
+        if self.compaction is not None:
+            argv.append(json.dumps(self.compaction, separators=(",", ":")))
+        return argv
+
+    def _extra_prompt_fields(self, frame: Frame | None) -> dict[str, Any]:
+        has_frame = bool(self.supports_images and frame is not None and frame.jpeg and not frame.meta.get("password"))
+        return {"hasFrame": has_frame}
 
     async def _ensure_transport(self, system_prompt: str) -> tuple[RpcTransport, bool]:
         async with self._start_lock:
@@ -336,9 +372,10 @@ class DurablePlanner(PiRpcPlanner):
         frame: Frame | None = None,
         extra_frames: tuple[Frame, ...] = (),
     ) -> AsyncGenerator[str, None]:
+        self._last_frame_password = bool(frame is not None and frame.meta.get("password"))
         self._active_frame_jpeg = (
             frame.jpeg
-            if self.supports_images and frame is not None and frame.jpeg and not frame.meta.get("password")
+            if self.supports_images and frame is not None and frame.jpeg and not self._last_frame_password
             else None
         )
         try:
@@ -362,6 +399,7 @@ class DurablePlanner(PiRpcPlanner):
         inherit_context: bool = True,
         keep: bool = False,
         at: int | None = None,
+        preserve_images: bool = False,
     ) -> tuple[str, TurnMetrics, str]:
         """Run one turn on a Pi Durable fork (or isolated conversation) inside the root worker."""
         mux = await self._ensure_mux(system_prompt or self._system_prompt)
@@ -375,10 +413,20 @@ class DurablePlanner(PiRpcPlanner):
             if not (inherit_context and self._active_frame_jpeg is not None and frame.jpeg == self._active_frame_jpeg):
                 images.append(_image_content(frame))
                 sent_image = True
+        elif (
+            preserve_images
+            and inherit_context
+            and self.supports_images
+            and frame is None
+            and not self._last_frame_password
+        ):
+            # Keep the parent's existing visual prefix untouched so speculative forks hit prompt cache.
+            has_frame = True
 
         self._fork_seq += 1
         req_id = f"fk-{self._fork_seq}"
         resolved_fork_id = fork_id or f"fork-{self._fork_seq}"
+        image_limit: int | str = ("all" if self.image_history is None else self.image_history) if has_frame else 0
         payload: dict[str, Any] = {
             "id": req_id,
             "type": "fork_turn",
@@ -387,7 +435,7 @@ class DurablePlanner(PiRpcPlanner):
             "inheritContext": inherit_context,
             "keep": keep,
             "hasFrame": has_frame,
-            "imageLimit": self.image_history if has_frame else 0,
+            "imageLimit": image_limit,
         }
         if images:
             payload["images"] = images
