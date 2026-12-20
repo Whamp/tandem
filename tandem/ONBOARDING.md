@@ -45,8 +45,8 @@ Omarchy's pattern of wrapping web services as Chromium `--app=` windows splits o
 6. **Single-window webapps & shared Chromium sessions:** Apps like Google Messages and WhatsApp Web only allow one active web session at a time. Reusing one persistent `browse mcp` stdio process across `BrowserProvider` and `MessagesProvider` (with `group="tandem"` isolation for browser tabs, an `flock` lockfile for single-window flows, and a detached `"Use here"` handback to the user's open Omarchy webapp window) prevents focus stealing and avoids fighting the user's open window.
 7. **When `rea` says "stop and use a companion protocol":** Static `rea` analysis of Signal Desktop 8.36.0 (`bundles/main.js`, 187k AST nodes) confirmed zero local HTTP/WebSocket servers, zero D-Bus messaging endpoints, and OS-keychain-encrypted SQLCipher storage (`safeStorage`), while default Electron windows on Wayland expose only an empty shell over AT-SPI. Automated onboarding should recognize hardened apps like this and route them to an official/sanctioned companion protocol (`signal-cli` JSON-RPC daemon) instead of scraping empty accessibility trees or fighting encryption boundaries.
 
-## 5. Implemented Scanner & Next Concrete Step
+## 5. Implemented Scanner & Executor Routing
 
-`tandem onboard --scan` ([onboard.py](onboard.py)) now runs the read-only 4-layer scan across agent MCP configs, OS buses, `.desktop` webapps/native apps, and local CLIs/web-flows, and `--write-manifest` emits a fail-closed starter manifest at `~/.config/tandem/native-apps.json` (every discovered MCP candidate starts with `"enabled": false` and empty `read_tools` / `confirm_tools` until reviewed).
+`tandem onboard --scan` ([onboard.py](onboard.py)) runs the read-only 4-layer scan across agent MCP configs, OS buses, `.desktop` webapps/native apps, and local CLIs/web-flows.
 
-Next concrete step: add a generic `ManifestMcpProvider` in `NativeHub` that loads user-approved entries from `~/.config/tandem/native-apps.json` and exposes each one through the same progressive-disclosure `native "help <app>"` surface and fail-closed `SafetyGate` classification.
+For additional MCP servers, Tandem routes through [ExecutorProvider](native_executor.py) (`executor search`, `describe`, `call`, `run`) instead of maintaining a separate manifest-based MCP loader in `NativeHub`.
