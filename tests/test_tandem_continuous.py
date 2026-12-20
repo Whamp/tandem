@@ -1616,3 +1616,60 @@ def test_microphone_clock_starts_on_first_voiced_chunk_and_times_input_hold() ->
         await loop._active_task
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("suffix", ["", '\ntype "stale"\ndone "wrong"\n'])
+def test_durable_app_switch_keeps_worker_and_discards_old_commands(suffix: str) -> None:
+    from tandem.durable_planner import DurablePlanner
+
+    async def run() -> None:
+        transport = AsyncMock()
+        events = []
+        for reply in ['done "448"', 'open "Write"' + suffix, 'done "Ready"']:
+            events.extend(
+                [
+                    {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": reply}},
+                    {"type": "message_end", "message": {"usage": {"input": 120, "output": 9}}},
+                    {"type": "agent_settled"},
+                ]
+            )
+        transport.recv.side_effect = events
+        planner = DurablePlanner("go", "test", cwd=".", image_history=1)
+        planner._factory = lambda *_: transport
+        traces = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            on_trace=lambda _, record: traces.append(record),
+        )
+        with (
+            patch.object(screen, "active_window", return_value=WINDOW),
+            patch.object(screen, "screenshot", return_value=make_jpeg()),
+            patch.object(screen, "accessible", return_value=[]),
+            patch.object(perception, "command", return_value="[]"),
+            patch.object(continuous, "execute_input") as posted,
+            patch.object(loop.watcher, "wait_for_change", return_value=None),
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Hey Tandem, what is 32 times 14?", wait=True)
+                await loop.submit_speech("Put that answer in Write", wait=True)
+                transport.start.assert_awaited_once()
+                transport.close.assert_not_awaited()
+                assert [call.args[0].raw for call in posted.await_args_list] == ['open "Write"']
+                assert planner.last_metrics.thread_turns == 3
+                assert traces[-1]["summary"] == "Ready"
+                assert traces[-1]["usage"]["planner"]["output_tokens"] == 18
+                prompts = [c.args[0] for c in transport.send.await_args_list]
+                assert all(len(p["images"]) == 1 for p in prompts)
+                assert 'open "Write" -> ok' in prompts[-1]["message"]
+                assert "stale" not in prompts[-1]["message"]
+            finally:
+                await loop.stop_all()
+        transport.close.assert_awaited_once()
+        assert not planner.has_thread
+
+    asyncio.run(run())

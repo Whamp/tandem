@@ -66,7 +66,7 @@ BASE_SYSTEM_PROMPT = """You are Tandem, a continuous desktop operator on Linux (
 You receive the current window, available accessibility controls, open windows, native tool receipts, and the user's speech.
 
 Reply with command lines ONLY: one command per line, no prose, no numbering, no markdown, no code fences.
-Each line executes the instant you finish writing it.
+Commands stream as you write them. After a focus change or error, later lines are discarded. Check receipts to see which commands ran.
 
 Commands:
 {pointer_commands}
@@ -814,7 +814,15 @@ class ContinuousLoop:
                             if stop_turn and term is None:
                                 # A suffix may still refer to the old window or field.
                                 reobserved = receipt.ok and receipt.mutated
-                                await self.planner.interrupt()
+                                if cancelled():
+                                    return
+                                # Pi Durable stores the conversation in its worker. A real
+                                # interrupt kills that worker, even after a successful open.
+                                finish = getattr(self.planner, "finish_before_replan", None)
+                                if finish is None:
+                                    await self.planner.interrupt()
+                                else:
+                                    await finish(line_stream)
                                 break
 
                 finally:

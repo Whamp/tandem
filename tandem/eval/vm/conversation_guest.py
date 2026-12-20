@@ -81,6 +81,12 @@ class StreamingGuestPlanner:
     async def warm(self) -> None:
         pass
 
+    async def finish_before_replan(self, stream: AsyncGenerator[str, None]) -> None:
+        """Ask the host to finish the turn without creating more command checkpoints."""
+        self.usage_only = True
+        async for _ in stream:
+            pass
+
     async def interrupt(self) -> None:
         self.interrupted = True
 
@@ -92,6 +98,7 @@ class StreamingGuestPlanner:
     ) -> AsyncGenerator[str, None]:
         event: dict = {"event": "plan", "prompt": text, "system": system_prompt}
         self.interrupted = False
+        self.usage_only = False
         context: dict = {}
         if frame:
             context["frame_size"] = [frame.width, frame.height]
@@ -128,7 +135,8 @@ class StreamingGuestPlanner:
                 yield line
                 event = {"event": "next"}
                 if (
-                    line.strip().lower() == "noop"
+                    self.usage_only
+                    or line.strip().lower() == "noop"
                     or (parsed and parsed.verb == "done")
                     or (self.image_history and line.startswith("recall "))
                 ):

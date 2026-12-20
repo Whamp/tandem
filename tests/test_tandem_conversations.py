@@ -478,3 +478,21 @@ def test_conversation_routes_use_requested_history(name, provider, tmp_path):
         assert planner.thinking == "low"
         assert planner.image_history == limit
         assert planner.supports_images == (limit > 0)
+
+
+def test_vm_replan_consumes_usage_without_checkpointing_discarded_commands() -> None:
+    async def run() -> None:
+        replies = [{"line": 'open "Write"'}, {}, {}, {"has_thread": True, "metrics": {"output_tokens": 12}}]
+        inbox = BytesIO(b"".join(json.dumps(reply).encode() + b"\n" for reply in replies))
+        sent = BytesIO()
+        guest = conversation_guest.StreamingGuestPlanner(BufferedRWPair(inbox, sent), dict(planner="go", images=False))
+        with patch.object(conversation_guest, "foreground", return_value={}):
+            stream = guest.stream_turn("copy the answer", system_prompt="test")
+            assert await anext(stream) == 'open "Write"'
+            await guest.finish_before_replan(stream)
+        events = list(map(json.loads, sent.getvalue().splitlines()))
+        assert [e["event"] for e in events] == ["plan", "before", "next", "close"]
+        assert events[2]["usage_only"] and not events[3]["interrupted"]
+        assert guest.has_thread and guest.last_metrics.output_tokens == 12
+
+    asyncio.run(run())

@@ -1,6 +1,7 @@
 """Pi Durable worker with a bounded visual context for the continuous loop."""
 
 import shutil
+from collections.abc import AsyncGenerator
 from pathlib import Path
 from tandem.pi_planner import PiRpcPlanner
 from freefall.providers.base import ProviderError
@@ -29,6 +30,11 @@ class DurablePlanner(PiRpcPlanner):
 
     def _argv(self, system_prompt):
         return ["node", str(WORKER), self.provider, self.model, self.thinking, str(self.image_history), system_prompt]
+
+    async def finish_before_replan(self, stream: AsyncGenerator[str, None]) -> None:
+        """Let Pi commit the turn and usage without executing the remaining lines."""
+        async for _ in stream:
+            pass
 
     async def interrupt(self):
         await self.close()
