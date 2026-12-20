@@ -45,6 +45,8 @@ class SpeechEvent:
     utterance_id: int
     speech_end: float | None = None
     detected: float | None = None
+    speech_start: float | None = None
+    hearing_ms: int | None = None
 
 
 class StreamingTranscriber(Protocol):
@@ -174,16 +176,18 @@ async def speech_events(
     last_partial = ""
     feed_bytes = max(CHUNK_BYTES, feed_frames * CHUNK_BYTES)
 
-    speech_end = None
+    speech_start = speech_end = None
+    hearing_ms = None
     async for raw_chunk in chunks:
         chunk = preprocess(raw_chunk) if preprocess is not None else raw_chunk
         speaking = voiced(chunk)
-        if speaking:
-            speech_end = perf_counter()
         if not active:
             lead.append(chunk)
             consecutive = consecutive + 1 if speaking else 0
+            if consecutive == 1:
+                speech_start = perf_counter()
             if consecutive >= 2:
+                speech_end = perf_counter()
                 active = True
                 utterance_id += 1
                 last_partial = ""
@@ -196,7 +200,9 @@ async def speech_events(
                 quiet = 0
                 resume_voiced = 0
                 status("Hearing speech")
-                yield SpeechEvent("onset", "", 0, utterance_id)
+                if speech_start is not None:
+                    hearing_ms = round((perf_counter() - speech_start) * 1000)
+                yield SpeechEvent("onset", "", 0, utterance_id, speech_start=speech_start)
             continue
 
         if total_bytes < MAX_UTTERANCE_BYTES:
@@ -218,6 +224,9 @@ async def speech_events(
         else:
             resume_voiced = 0
             quiet += 1
+
+        if speaking and quiet == 0:
+            speech_end = perf_counter()
 
         if len(pending) >= feed_bytes and quiet < pause_frames:
             slice_bytes = bytes(pending)
@@ -254,7 +263,7 @@ async def speech_events(
                 yield SpeechEvent("stop", final_text, stt_ms, utterance_id)
                 return
             if final_text:
-                yield SpeechEvent("final", final_text, stt_ms, utterance_id, speech_end, t0)
+                yield SpeechEvent("final", final_text, stt_ms, utterance_id, speech_end, t0, hearing_ms=hearing_ms)
             else:
                 # Clear the non-auto-resetting "Hearing speech" indicator on empty transcripts.
                 status(idle_status)

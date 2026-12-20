@@ -22,6 +22,7 @@ from freefall.providers import chatgpt
 from freefall.safety.killswitch import KillSwitch
 from tandem.calibrate import build_frontend, load_audio_profile
 from tandem.continuous import ContinuousLoop
+from tandem.latency import RequestLatency
 from tandem.decisions import DecisionService
 from tandem.desktop import assist
 from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner
@@ -428,7 +429,7 @@ class VoiceSession:
         try:
             async for event in speech_events(chunks, transcriber, **speech_kwargs):
                 if event.kind == "onset":
-                    await loop.on_speech_onset()
+                    await loop.on_speech_onset(None if replay else event.speech_start)
                     continue
                 if event.kind == "empty":
                     loop.on_speech_empty()
@@ -475,8 +476,9 @@ class VoiceSession:
                     stt_ms=event.stt_ms,
                     replay=replay,
                     wait=replay,
-                    speech_end=None if replay else event.speech_end,
-                    detected=event.detected,
+                    latency=RequestLatency(event.detected, speech_end=event.speech_end, hearing_ms=event.hearing_ms)
+                    if not replay and event.detected is not None
+                    else None,
                 )
         finally:
             self.stop.trigger("listener closed")

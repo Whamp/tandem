@@ -15,7 +15,7 @@ class ScreenshotRecovery:
         self.pending: int | None = None
 
     def request(self, line: str) -> bool:
-        match = re.fullmatch(r"recall ([0-9]{1,6})", line)
+        match = re.fullmatch(r"recall #?([0-9]{1,6})", line)
         number = int(match[1]) if match else None
         if number is None or number not in self.frames or self.frames[number].meta.get("password"):
             return False
@@ -37,6 +37,7 @@ class ScreenshotRecovery:
                 seeds = (old,)
                 labels.append(f"Recalled #{wanted} (penultimate image)")
             else:
+                seeds = ()
                 labels.append("Recall unavailable")
         elif seeds:
             labels.append("Earlier images, oldest first: " + ", ".join(_label(f, frame) for f in seeds))
@@ -44,10 +45,10 @@ class ScreenshotRecovery:
         if self.limit > 1:
             if len(self.frames) >= 6:
                 del self.frames[next(iter(self.frames))]
-            if self.frames:
-                catalog = ", ".join(
-                    f"#{n} {_label(f, frame)}" for n, f in self.frames.items() if not f.meta.get("password")
-                )
+            catalog = ", ".join(
+                f"#{n} {_label(f, frame)}" for n, f in self.frames.items() if not f.meta.get("password")
+            )
+            if catalog:
                 labels.append(
                     "Compare earlier views with the current view and action receipts to recover. "
                     "If needed, reply only recall N to review one prior view next turn. Available: " + catalog

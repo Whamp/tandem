@@ -343,12 +343,14 @@ class ContinuousLoop:
             await self.held.release()
         self.watcher.set_active(False)
 
-    async def on_speech_onset(self) -> None:
+    async def on_speech_onset(self, speech_start: float | None = None) -> None:
         """Hold outgoing input immediately if a task is running, and refresh the hot frame."""
         self.watcher.poke()
         if self.active:
             self._ticket += 1
             self._speaking_hold = True
+            if self._latency and speech_start is not None:
+                self._latency.hold_ms = round((perf_counter() - speech_start) * 1000)
             await self.planner.interrupt()
 
     def on_speech_empty(self) -> None:
@@ -362,12 +364,10 @@ class ContinuousLoop:
         stt_ms: int = 0,
         replay: bool = False,
         wait: bool = False,
-        speech_end: float | None = None,
-        detected: float | None = None,
+        latency: RequestLatency | None = None,
     ) -> None:
         """Feed a finalized utterance into the continuous loop, interrupting active work if needed."""
-        if detected is None:
-            detected = perf_counter() - stt_ms / 1000
+        latency = latency or RequestLatency(perf_counter() - stt_ms / 1000)
         text = transcript.strip()
         self._speaking_hold = False
         if not text:
@@ -392,15 +392,11 @@ class ContinuousLoop:
             self._pending_speech = None
             if pending is not None:
                 self._active_task = asyncio.create_task(
-                    self._run_utterance(
-                        *pending, was_warm=True, ticket=ticket, speech_end=speech_end, detected=detected
-                    )
+                    self._run_utterance(*pending, was_warm=True, ticket=ticket, latency=latency)
                 )
         else:
             self._active_task = asyncio.create_task(
-                self._run_utterance(
-                    text, stt_ms, replay, was_warm=was_warm, ticket=ticket, speech_end=speech_end, detected=detected
-                )
+                self._run_utterance(text, stt_ms, replay, was_warm=was_warm, ticket=ticket, latency=latency)
             )
 
         if wait and self._active_task is not None:
@@ -623,6 +619,7 @@ class ContinuousLoop:
             self.status("Working…")
             if latency and latency.dispatch_ms is None:
                 first_dispatch = True
+                latency.dispatch_t = self.session.clock.now()
                 latency.dispatch_ms = latency.elapsed()
             await execute_input(
                 cmd,
@@ -648,7 +645,7 @@ class ContinuousLoop:
             )
         except (RuntimeError, ValueError, OSError, KeyError, ExceptionGroup) as exc:
             if first_dispatch and latency:
-                latency.dispatch_ms = latency.change_ms = None
+                latency.dispatch_t = latency.dispatch_ms = latency.change_ms = None
             step["error"] = str(exc)
             step["action_ms"] = round((perf_counter() - t0) * 1000)
             return _ExecutionReceipt(cmd.raw, False, str(exc)), None, True
@@ -661,11 +658,9 @@ class ContinuousLoop:
         *,
         was_warm: bool = False,
         ticket: int = 0,
-        speech_end: float | None = None,
-        detected: float | None = None,
+        latency: RequestLatency,
     ) -> None:
         voice_id = uuid4().hex
-        latency = RequestLatency(detected if detected is not None else perf_counter() - stt_ms / 1000)
         self._latency = latency
         history = getattr(self.planner, "image_history", None)
         recovery = ScreenshotRecovery(history) if history else None
@@ -941,7 +936,7 @@ class ContinuousLoop:
             self.watcher.set_active(False)
             with suppress(RuntimeError, OSError, ValueError):
                 await self.held.release()
-            latency.report(record, speech_end)
+            latency.report(record)
             self._latency = None
             record["usage"] = task_usage(record)
             if record["outcome"] in ("interrupted", "failed"):

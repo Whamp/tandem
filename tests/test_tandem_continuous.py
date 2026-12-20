@@ -1537,12 +1537,16 @@ def test_recall_cannot_restore_a_protected_or_expired_screen() -> None:
 def test_latency_uses_first_changed_frame_and_includes_speech_pause() -> None:
     from tandem.latency import RequestLatency
 
-    times = RequestLatency(10.0)
+    times = RequestLatency(10.0, speech_end=9.648)
     frame = Frame(b"frame", 10, 20, 10)
-    snapshot = screen.Snapshot(WINDOW, frame, continuous.ElementTable(1, 1, 10, 20, {}), [])
+    snapshot = screen.Snapshot(WINDOW, frame, continuous.ElementTable("test", 1, 10, 20, {}), {})
     times.observe(snapshot)
     assert times.change_ms is None
     times.dispatch_ms = 250
+    times.dispatch_t = 10.25
+    times.observe(snapshot)  # Accessibility refresh of the last pre-dispatch image.
+    assert times.change_ms is None
+    frame.t = 10.27
     frame.changed = False
     times.observe(snapshot)
     frame.changed = True
@@ -1550,7 +1554,7 @@ def test_latency_uses_first_changed_frame_and_includes_speech_pause() -> None:
     with patch("tandem.latency.perf_counter", side_effect=[10.3, 11]):
         times.observe(snapshot)
         times.observe(snapshot)
-        times.report(record, 9.648)
+        times.report(record)
     assert record["first_screen_change_ms"] == 300
     assert record["after_speech_ms"] == {"first_input_ms": 602, "first_screen_change_ms": 652, "total_ms": 1352}
 
@@ -1569,5 +1573,46 @@ def test_pi_durable_recall_replaces_previous_image_on_warm_turn() -> None:
         assert [image["data"] for image in sent[1]["images"]] == [old.b64(), current.b64()]
         assert "images" not in sent[2]
         await planner.close()
+
+    asyncio.run(run())
+
+
+def test_recall_accepts_displayed_number_and_does_not_substitute_another_app() -> None:
+    from tandem.screenshot_recovery import ScreenshotRecovery
+
+    recovery = ScreenshotRecovery(2)
+    old = Frame(b"old", 20, 10, 1)
+    recovery.observe(1, old, ())
+    assert recovery.request("recall #1")
+    old.meta["password"] = True
+    label, extras = recovery.observe(2, Frame(b"now", 20, 10, 2), (Frame(b"other app", 20, 10, 0),))
+    assert not extras
+    assert "Recall unavailable" in label and "Available:" not in label
+
+
+def test_microphone_clock_starts_on_first_voiced_chunk_and_times_input_hold() -> None:
+    from tandem.latency import RequestLatency
+
+    async def chunks() -> AsyncIterator[bytes]:
+        for value in (1, 1, 0, 1):
+            yield bytes([value]) * speech.CHUNK_BYTES
+
+    async def run() -> None:
+        tx = speech.BatchTranscriberAdapter(lambda _: "Next")
+        with patch.object(speech, "perf_counter", side_effect=[1, 1.032, 1.034, 1.096, 1.11]):
+            events = [e async for e in speech.speech_events(chunks(), tx, voiced=any, pause_frames=2)]
+        onset, final = events
+        assert onset.speech_start == 1
+        assert final.hearing_ms == 34
+        assert final.speech_end == 1.032 and final.detected == 1.096
+        loop = continuous.ContinuousLoop(
+            planner=ScriptedLoopPlanner([]), names={}, live=True, drive=True, stop=KillSwitch()
+        )
+        loop._active_task = asyncio.create_task(asyncio.sleep(0))
+        loop._latency = RequestLatency(0)
+        with patch.object(continuous, "perf_counter", return_value=1.036):
+            await loop.on_speech_onset(onset.speech_start)
+        assert loop._speaking_hold and loop._latency.hold_ms == 36
+        await loop._active_task
 
     asyncio.run(run())

@@ -152,7 +152,7 @@ async def run_workflow(
                         live=live,
                         dialog=workflow.dialog,
                         images=bool(planner and planner.supports_images),
-                        image_history=image_history,
+                        image_history=image_history if planner and planner.supports_images else 0,
                     ),
                 )
                 ready = await asyncio.to_thread(read_message, channel)

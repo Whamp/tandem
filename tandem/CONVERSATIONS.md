@@ -28,15 +28,27 @@ Neither needs a model account.
 
 A real planner needs `--live` and consumes subscription quota. These
 examples use an Agent Vault proxy configured for OpenCode Go or a
-signed-in Codex client for Terra. Both send synthetic
+signed-in Pi OpenAI subscription for Terra. Both send synthetic
 desktop observations to the chosen provider. Only the host connects to
 the provider. The guest has no network, provider credentials or native
 app integrations.
 
 ```sh
-agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planner go --repeat 3
+agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planner go-fast --image-history 2
+agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planner standard --image-history 1
 .venv/bin/python -m tandem.eval.vm.conversations --live --planner terra --task takeover --task popup
 ```
+
+Real planners use Pi Durable at low reasoning. The default
+`--image-history 2` enables [read-only recall](CONTINUOUS.md#recovering-a-prior-view).
+Use one for the current image alone or zero to reproduce the text-only
+setting from earlier studies. The guest gets a transcript, so these
+timings exclude microphone processing. In `results.json`, `first_action_ms`
+is the host checkpoint before the first posted input and `elapsed_ms` is
+the host's final capture time. The guest reports `first_input_ms` and
+`first_screen_change_ms` on its own clock. The host checks correctness
+after capture. Token totals include a `missing` count per field because
+aborting a streamed reply can discard its last usage message.
 
 Use `--task NAME` more than once to choose several conversations. Omit it
 to run all ten. Each conversation starts a fresh VM. The runner prints a

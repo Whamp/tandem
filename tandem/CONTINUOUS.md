@@ -39,6 +39,54 @@ fragmented turn-based router and per-request cold planner sessions.
    per-step Jev verification round-trips, and automatic recovery when a control
    press fails or produces no change.
 
+## Recovering a prior view
+
+In continuous Pi Durable vision mode, the last image is current. Use it
+for targeting. [Screenshot recovery](screenshot_recovery.py) labels the
+current observation with the tick number, app and time relative to the
+current frame. The same frame can appear on several ticks.
+
+With at least two image slots, the planner sees a list of recent views
+from this request. It can reply with a single line such as `recall 1`.
+On the next tick the requested view precedes the current one. With the
+default two slots this replaces the usual previous image. The loop ignores
+any lines after recall in the reply. It still accounts for the model turn.
+Recall costs another planning turn and consumes one of the normal ticks.
+
+The recall list holds up to six observations including the current one.
+It resets on each utterance and clears when the current image is missing
+or marked as protected. It cannot read files, traces or arbitrary frames
+from the desktop watcher. Earlier images in the normal Pi conversation
+and the distinct views used to start a new thread have their own lifetimes.
+Setting the image count to one or zero disables recall.
+
+## Measuring waits in continuous voice mode
+
+Use the following fields in the voice trace. Times are milliseconds from
+end-of-speech detection unless the field says otherwise.
+
+| Field | What happened |
+| --- | --- |
+| `first_action_ms` | First non-noop line from the planner, including a wait or a message |
+| `first_input_ms` | Start of the first successful desktop executor call, after safety checks |
+| `first_screen_change_ms` | First changed frame whose capture began after dispatch |
+| `ticks[].feedback_ms` | Time spent waiting for a new frame after an input, including a possible timeout |
+| `ticks[].recalled` | Observation requested for the next turn, or null |
+| `total_after_detection_ms` | Request ended, including cleanup. Check the outcome separately. |
+
+Two microphone timers start at the first voiced chunk of a confirmed
+speech onset. `hearing_ms` ends when the status callback returns.
+`interrupt_hold_ms` on an interrupted request ends when the loop holds
+new outgoing input. It does not measure when already dispatched work stops.
+
+A repaint can be unrelated to the action. Only the external VM grader
+checks the actual outcome. Missing input or change times mean no such
+event was recorded. For microphone requests, `endpoint_ms` measures
+the interval between processing the last voiced chunk and starting final
+transcription. `after_speech_ms` includes that interval in the input,
+change and total times. This excludes audio device buffering and display
+rendering. Local navigation shortcuts run outside this loop.
+
 ## Reading the desktop between requests
 
 The loop takes a fresh look when a request arrives. It keeps the starting
