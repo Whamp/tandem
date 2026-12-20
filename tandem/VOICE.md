@@ -54,6 +54,13 @@ or making a local navigation request starts the conversation. During
 active work and for 30 seconds afterward the planner can receive speech,
 including unrelated conversation.
 
+In the continuous loop, `--jev-screen` explicitly enables optional batched
+screen checks on OpenRouter. This can send the current focused image
+and request text to Jev. It is off by default. A Pi Durable helper can
+receive its analysis question and the current eligible image on the same
+provider as the planner. Text-only mode suppresses these images. The
+[parallel work guide](CONTINUOUS.md#parallel-work) covers the commands.
+
 The older `--legacy-loop` uses Jev for additional control selection and
 result checks. It requires the decision service even on the first request.
 

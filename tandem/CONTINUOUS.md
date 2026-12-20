@@ -98,9 +98,73 @@ the execution receipts. Only the commands in the receipts ran. The
 planner gets a fresh view before acting in the new window. This works
 with one screenshot and does not require screenshot recall.
 
-A user interruption still stops the worker. Normal turn and token limits
-still rotate sessions. After typing, the loop samples the field until
-two frames agree or three short checks have elapsed.
+After typing, the loop samples the field until two frames agree or three
+short checks have elapsed.
+
+## One planner per listener
+
+Pi Durable keeps one root conversation in memory. Speech onset stops
+new input, cancels pending reads and aborts the current generation.
+The next instruction uses the same worker. The old 24-turn and 55,000
+input-token rotation thresholds still apply to plain Pi RPC. Pi Durable
+uses the SDK's automatic context compaction. The image history limit
+applies to provider requests independently of the conversation lifetime.
+
+A cancelled generation may leave no assistant reply. The loop restores the
+last interrupted request and posted actions on redirection. After worker
+loss it supplies a bounded text record of the last eight requests, outcomes,
+summaries and up to four recent posted actions per request. This fallback
+can lose details. The session ends when the listener closes. No transcript
+is read back from disk to start a new listener.
+
+## Parallel work
+
+The planner streams commands through Tandem. Pi has no direct desktop
+tools. When the user names an app the loop includes its local command
+reference on first use. This does not fetch any account data.
+
+For example, compare today's schedule to the latest mail with two lines
+in one reply.
+
+```text
+native "calendar today"
+native "email recent"
+```
+
+Each line completes the safety check in order. Approved independent reads
+start immediately, even while the model is generating more commands. Up
+to four reads can overlap. Providers that issue handles are limited to one
+operation per batch. Browser reads need an existing tab handle. After
+a read batch the planner receives results in command order before it can
+issue a dependent action. Writes, confirmations and desktop inputs remain
+serial. Dry runs send no input or native calls.
+
+When the user independently requested both operations, the planner can
+start a speculative read while opening another app.
+
+```text
+prefetch "calendar today"
+open "Write"
+```
+
+Only approved read operations qualify. A denial discards the launch.
+After the switch, the planner gets the new view before targeting an input.
+A popup or redirect must never inherit a pending keystroke.
+
+Pi Durable can ask up to two read-only subagents per batch via
+`consult "self-contained question"`. A helper uses the same model and
+reasoning setting, with just the question and the eligible current frame.
+It returns untrusted text and cannot operate the desktop. With explicit
+`--jev-screen`, the planner can use `inspect` alongside these reads to ask
+Jev about a blocking dialog, input focus and completion in one request.
+The answers are advisory. No confidence score grants permission to act.
+
+Voice traces report the session and worker IDs, turn numbers, read spans,
+peak concurrency and usage for the planner, subagents and decisions.
+`usage.cost` combines [base-rate estimates](eval/vision_cost.py) with
+reported decision costs. Missing call prices leave `base_usd` null,
+with the available subtotal in `known_usd`. A subscription bill can differ.
+See the [coordination checks](CONVERSATIONS.md#testing-session-continuity-and-parallel-work).
 
 The [desktop reader](desktop_text.py) reports the Omarchy menu above the
 focused application, including the open menu and highlighted row. Accessible

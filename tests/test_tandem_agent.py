@@ -321,3 +321,10 @@ def test_helper_eval_rejects_unrelated_peak_failed_or_late_consult():
     assert overlap_ms([{"reads": reads + [span("helper:1", ok=False)]}], helper=True) == 0
     assert overlap_ms([{"reads": reads + [span("helper:1", 100, 180)]}], helper=True) == 0
     assert overlap_ms([{"reads": reads + [span("helper:1", 40, 180)]}], helper=True) == 60
+
+
+def test_inspection_prompt_advertises_only_available_tools():
+    for cls in (ScriptedLoopPlanner, HelperPlanner):
+        loop, _ = make_loop(cls([]), service=AsyncMock(), jev_screen=True)
+        assert "inspect runs" in loop._system_prompt
+        assert ('consult "' in loop._system_prompt) == (cls == HelperPlanner)

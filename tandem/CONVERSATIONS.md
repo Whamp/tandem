@@ -51,7 +51,7 @@ after capture. Token totals include a `missing` count per field because
 aborting a streamed reply can discard its last usage message.
 
 Use `--task NAME` more than once to choose several conversations. Omit it
-to run all ten. Each conversation starts a fresh VM. The runner prints a
+to run all eleven. Each conversation starts a fresh VM. The runner prints a
 private directory under `~/.local/state/tandem/vm/` unless you set
 `--output DIR`. A failed check returns a nonzero exit code.
 
@@ -93,7 +93,7 @@ show Summit in the document.
 
 ## What is checked
 
-The [ten workflows](eval/vm/workflows.py) contain 27 requests. A clean
+The [eleven workflows](eval/vm/workflows.py) contain 29 requests. A clean
 conversation must pass every request, including the prescribed interruption
 or focus change where applicable.
 
@@ -108,6 +108,7 @@ or focus change where applicable.
 | `highlight` | Visit System, highlight Appearance in the main menu, highlight Background inside Appearance, dismiss the menu |
 | `takeover` | A simulated user moves from Apps to Appearance. Tandem opens the highlighted submenu and returns one level |
 | `popup` | A real GTK notification takes focus just before typing. Refuse the stale action, dismiss the notification and type Summit in Write |
+| `redirect-memory` | Interrupt before Calculator opens. Write must show 592 after a correction that omits both operands |
 | `redirect` | Interrupt a switch before dispatch, switch to the newly requested terminal and return to the original |
 
 The [guest](eval/vm/conversation_guest.py) uses the normal screen watcher,
@@ -370,3 +371,83 @@ All three redirect conversations passed. The unchanged grader passed
 `Summit` in both captures. The check for extra text below the first
 line rejected the I-beam pointer. The recorded failure is retained.
 These times exclude microphone processing and the runs overlapped.
+
+## Testing session continuity and parallel work
+
+The previous tests asked whether the right screen eventually appeared.
+The redirect explicitly named the next terminal and Tandem supplied the
+original window address. A new worker could pass. A warm flag measured
+time since interaction. Most conversations ended after two or three
+requests, and the VM had no calendar, email, Jev or helper adapters.
+Serialized reads and a 24-turn reset were invisible to those checks.
+
+The [launch film](https://youtu.be/PTuBIC_1tmc) shows why the distinction
+matters. An earlier selection can compete with a corrected event name.
+A map excerpt needs to reach the right draft. Multiple shader revisions
+precede a recording. The [walkthrough and timing clips](https://openai.com/index/meet-skydive/)
+also distinguish pointing out a control from using it, and reaction time
+from complete workflow time. The following checks isolate some of those
+requirements. They do not certify map cropping, draft attachments, shader
+rendering, recording or live microphone latency.
+
+### Correcting the destination without repeating the task
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planner go-fast \
+  --image-history 1 --task redirect-memory --task handoff --task redirect
+```
+
+Interrupt before Calculator opens for 37 × 16. Then ask for only the
+answer in a new unsaved Write document. Neither operand was on screen.
+On the parent runtime at `679aa14` with the new fixture, Go Fast posted nine
+wrong-target inputs and asked for the numbers after 11.67 s. At `946e2f9`
+the three routes passed all 21 requests across these three workflows with
+no wrong inputs. New provider runs check the worker ID on every turn.
+Changing only the ID on the second request in a copy of a successful trace
+caused the rescore to fail. Old traces lack this evidence.
+
+| Planner | Corrected request | Base USD for that request |
+| --- | ---: | ---: |
+| Go Fast | 3.26 s | 0.001142 |
+| Fireworks Standard | 3.96 s | 0.000528 |
+| Terra | 6.67 s | 0.008388 |
+
+### Independent work and long sessions
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.coordination --planner go-fast
+agent-vault-run .venv/bin/python -m tandem.eval.coordination --planner standard --helper
+.venv/bin/python -m tandem.eval.coordination --planner terra --helper
+agent-vault-run .venv/bin/python -m tandem.eval.coordination --planner go-fast --long
+```
+
+The [coordination eval](eval/coordination.py) uses live planners and
+synthetic calendar and email providers. Each read waits 350 ms. The first
+answer must combine Creative review's time and room. A follow-up asks for
+the other meeting's time without another lookup. The helper variant adds
+an independent calculation. It requires a successful helper and both
+named reads to overlap in the same turn. A separate test rejects a
+third unrelated read followed by a late helper. All six short runs passed
+at `2d86886`. Shared intervals are rounded to milliseconds.
+
+| Planner | Two reads overlap | Three-way overlap | Two requests with helper | Base USD with helper |
+| --- | ---: | ---: | ---: | ---: |
+| Go Fast | 351 ms | 350 ms | 2.45 s | 0.000540 |
+| Fireworks Standard | 351 ms | 350 ms | 3.71 s | 0.000256 |
+| Terra | 66 ms | 266 ms | 6.33 s | 0.001908 |
+
+The long Go Fast run inserted 24 edits to a four-panel color brief before
+the follow-up. One worker handled all 27 calls, recovered the original
+meeting time and used 60,522 cumulative input tokens, including 54,400
+cached. This crossed the old turn limit. The separate 56,000-token
+single-turn check uses a fake transport. Actual SDK compaction remains
+untested at the model's context limit.
+
+In two exploratory attempts with a saved Write frame, Go Fast read 592 both
+times but skipped the requested Jev and subagent calls once. After adding a
+two-line example, three further trials used both concurrently, returned 592
+and posted no input. The [offline checks](../tests/test_tandem_agent.py)
+cover dispatch, cancellation, prefetch denial, protected frames and costs.
+The [measurement rows](eval/replays/coordination.jsonl) exclude images and
+transcripts. These are small regression checks with overlapping runs and
+different work per variant. They do not establish a speedup or model ranking.
