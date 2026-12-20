@@ -17,6 +17,7 @@ from time import perf_counter
 import httpx
 
 from tandem.pi_planner import PiRpcPlanner
+from tandem.durable_planner import DEFAULT_IMAGE_HISTORY
 from freefall.providers.base import ProviderError
 from freefall.types import Frame
 from tandem.eval.vm.boot import check_host
@@ -130,11 +131,13 @@ async def run_request(
                 return
 
 
-async def run_workflow(output: Path, workflow: Workflow, name: str, live: bool, *, record: bool = False) -> None:
+async def run_workflow(
+    output: Path, workflow: Workflow, name: str, live: bool, *, record: bool = False, image_history: int = 0
+) -> None:
     """Boot once per workflow. The guest gets no credentials, expected states or reference commands."""
     output.mkdir()
     with tempfile.TemporaryDirectory() as workdir:
-        planner = create_planner(name, workdir)
+        planner = create_planner(name, workdir, image_history=image_history)
         stream = HostStream(planner)
         try:
             if planner:
@@ -149,6 +152,7 @@ async def run_workflow(output: Path, workflow: Workflow, name: str, live: bool, 
                         live=live,
                         dialog=workflow.dialog,
                         images=bool(planner and planner.supports_images),
+                        image_history=image_history,
                     ),
                 )
                 ready = await asyncio.to_thread(read_message, channel)
@@ -192,7 +196,11 @@ def evaluate(output: Path, *, replay: bool) -> list[dict]:
             folder = output / f"{trial:02}-{key}"
             workflow = WORKFLOW_BY_NAME[key]
             if not replay:
-                asyncio.run(run_workflow(folder, workflow, name, live, record=info["record"]))
+                asyncio.run(
+                    run_workflow(
+                        folder, workflow, name, live, record=info["record"], image_history=info.get("image_history", 0)
+                    )
+                )
             row = score_workflow(folder, workflow, name, live)
             results.append(dict(trial=trial, task=key, **row))
             print(folder.name, "PASS" if row["passed"] else "FAIL", row["reason"], flush=True)
@@ -222,10 +230,18 @@ def main() -> None:
         "--record", action="store_true", help="save the guest display and transcript timings for each workflow"
     )
     parser.add_argument("--planner", choices=MODELS, default="scripted")
+    parser.add_argument(
+        "--image-history",
+        type=int,
+        default=DEFAULT_IMAGE_HISTORY,
+        help="Pi screenshot count including current (0 for text only)",
+    )
     parser.add_argument("--task", choices=WORKFLOW_BY_NAME, action="append")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--output", type=Path, default=Path.home() / ".local/state/tandem/vm")
     args = parser.parse_args()
+    if args.image_history < 0:
+        parser.error("--image-history must be nonnegative")
     if args.record and (args.rescore or not shutil.which("ffmpeg")):
         parser.error("Recording requires a new run and ffmpeg with libx264")
     if args.planner != "scripted" and not args.live:
@@ -246,6 +262,7 @@ def main() -> None:
                 record=args.record,
                 planner=args.planner,
                 model=MODELS[args.planner],
+                image_history=args.image_history if args.planner != "scripted" else 0,
                 tasks=args.task or list(WORKFLOW_BY_NAME),
                 repeat=args.repeat,
             )

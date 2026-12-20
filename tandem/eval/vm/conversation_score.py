@@ -190,6 +190,11 @@ def score_request(events: list[dict], request: Request, previous: str, name: str
         confirmations=len(trace["confirmations"]),
         first_action_ms=posted[0][0]["ms"] - start_ms if posted else None,
         elapsed_ms=result["ms"] - start_ms,
+        first_input_ms=trace.get("first_input_ms"),
+        first_screen_change_ms=trace.get("first_screen_change_ms"),
+        feedback_ms=sum(t.get("feedback_ms", 0) for t in trace["ticks"]),
+        recalls=sum(t.get("recalled") is not None for t in trace["ticks"]),
+        usage=trace.get("usage", {}).get("total"),
     )
 
 

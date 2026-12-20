@@ -465,3 +465,13 @@ def test_origin_is_an_open_window_from_the_start_of_the_warm_conversation(monkey
         assert "Window 0x1" not in prompts[2]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("name,provider", [("terra", "openai"), ("go-fast", "go"), ("standard", "fireworks")])
+def test_conversation_routes_use_requested_history(name, provider, tmp_path):
+    for limit in (0, 1, 2):
+        planner = conversations.create_planner(name, str(tmp_path), image_history=limit)
+        assert planner.provider == provider
+        assert planner.thinking == "low"
+        assert planner.image_history == limit
+        assert planner.supports_images == (limit > 0)

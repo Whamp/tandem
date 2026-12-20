@@ -35,6 +35,8 @@ from freefall.server.session import Session
 from freefall.types import Frame
 from tandem import screen, t3
 from tandem.desktop_text import desktop_text
+from tandem.latency import RequestLatency
+from tandem.screenshot_recovery import ScreenshotRecovery
 from tandem.native_hub import NativeHub
 from tandem.control_updates import ControlUpdates
 from tandem.decisions import DecisionService, DesktopDecider
@@ -260,7 +262,15 @@ class ContinuousLoop:
             self.session.mode = "drive" if drive else "background"
         self._bridge.session = self.session
 
-        self.watcher = watcher or ScreenWatcher(self.session, observe=observe)
+        self._latency: RequestLatency | None = None
+
+        def on_frame(snapshot: screen.Snapshot) -> None:
+            if self._latency:
+                self._latency.observe(snapshot)
+            if observe:
+                observe(snapshot)
+
+        self.watcher = watcher or ScreenWatcher(self.session, observe=on_frame)
         self.held = HeldInputs()
         self._earlier = EarlierScreens()
 
@@ -352,8 +362,12 @@ class ContinuousLoop:
         stt_ms: int = 0,
         replay: bool = False,
         wait: bool = False,
+        speech_end: float | None = None,
+        detected: float | None = None,
     ) -> None:
         """Feed a finalized utterance into the continuous loop, interrupting active work if needed."""
+        if detected is None:
+            detected = perf_counter() - stt_ms / 1000
         text = transcript.strip()
         self._speaking_hold = False
         if not text:
@@ -377,10 +391,16 @@ class ContinuousLoop:
             pending = self._pending_speech
             self._pending_speech = None
             if pending is not None:
-                self._active_task = asyncio.create_task(self._run_utterance(*pending, was_warm=True, ticket=ticket))
+                self._active_task = asyncio.create_task(
+                    self._run_utterance(
+                        *pending, was_warm=True, ticket=ticket, speech_end=speech_end, detected=detected
+                    )
+                )
         else:
             self._active_task = asyncio.create_task(
-                self._run_utterance(text, stt_ms, replay, was_warm=was_warm, ticket=ticket)
+                self._run_utterance(
+                    text, stt_ms, replay, was_warm=was_warm, ticket=ticket, speech_end=speech_end, detected=detected
+                )
             )
 
         if wait and self._active_task is not None:
@@ -569,6 +589,8 @@ class ContinuousLoop:
             return _ExecutionReceipt(cmd.raw, True, "dry-run (not posted)", mutated=cmd.verb in MUTATING), None, False
 
         t0 = perf_counter()
+        first_dispatch = False
+        latency = self._latency
         try:
             if cmd.verb == "native":
                 native_text = cmd.args["text"]
@@ -599,6 +621,9 @@ class ContinuousLoop:
                         raise RuntimeError("stale_target: pixels changed under target")
 
             self.status("Working…")
+            if latency and latency.dispatch_ms is None:
+                first_dispatch = True
+                latency.dispatch_ms = latency.elapsed()
             await execute_input(
                 cmd,
                 view,
@@ -622,15 +647,28 @@ class ContinuousLoop:
                 changes_focus(cmd),
             )
         except (RuntimeError, ValueError, OSError, KeyError, ExceptionGroup) as exc:
+            if first_dispatch and latency:
+                latency.dispatch_ms = latency.change_ms = None
             step["error"] = str(exc)
             step["action_ms"] = round((perf_counter() - t0) * 1000)
             return _ExecutionReceipt(cmd.raw, False, str(exc)), None, True
 
     async def _run_utterance(
-        self, transcript: str, stt_ms: int, replay: bool, *, was_warm: bool = False, ticket: int = 0
+        self,
+        transcript: str,
+        stt_ms: int,
+        replay: bool,
+        *,
+        was_warm: bool = False,
+        ticket: int = 0,
+        speech_end: float | None = None,
+        detected: float | None = None,
     ) -> None:
         voice_id = uuid4().hex
-        started = perf_counter()
+        latency = RequestLatency(detected if detected is not None else perf_counter() - stt_ms / 1000)
+        self._latency = latency
+        history = getattr(self.planner, "image_history", None)
+        recovery = ScreenshotRecovery(history) if history else None
         record: dict[str, Any] = {
             "transcript": transcript,
             "source": "wav" if replay else "microphone",
@@ -711,7 +749,12 @@ class ContinuousLoop:
                     tick=tick,
                     observation=observation,
                 )
+                if recovery:
+                    labels, earlier_frames = recovery.observe(tick, view.frame if view else None, earlier_frames)
+                    if labels:
+                        prompt += "\n" + labels
                 receipts = []
+                recall_line = False
 
                 tick_start = perf_counter()
                 tick_lines: list[str] = []
@@ -737,12 +780,19 @@ class ContinuousLoop:
                         async for line in line_stream:
                             if cancelled():
                                 return
-                            if terminal_msg is not None:
+                            if terminal_msg is not None or recall_line:
                                 # Consume final usage events without dispatching anything after done.
                                 continue
                             tick_lines.append(line)
                             if "first_action_ms" not in record and line.lower() != "noop":
-                                record["first_action_ms"] = stt_ms + round((perf_counter() - started) * 1000)
+                                record["first_action_ms"] = latency.elapsed()
+                            if recovery and line.startswith("recall "):
+                                recall_line = True
+                                ok = len(tick_lines) == 1 and recovery.request(line)
+                                receipts.append(
+                                    _ExecutionReceipt(line, ok, "review next view" if ok else "unavailable")
+                                )
+                                continue
                             # Ignore repaints such as a blinking caret during planning.
                             current = self.watcher.latest()
                             if current is not None:
@@ -780,6 +830,7 @@ class ContinuousLoop:
                     record["ticks"].append(
                         {
                             "tick": tick,
+                            "recalled": recovery.pending if recovery else None,
                             "lines": tick_lines,
                             "reobserved": reobserved,
                             "first_token_ms": metrics.first_token_ms,
@@ -842,7 +893,9 @@ class ContinuousLoop:
                 # Wait briefly for visual feedback after desktop input (zero wait after native T3 receipts).
                 if tick_mutated and not tick_had_native:
                     timeout_s = POST_OPEN_CHANGE_TIMEOUT_S if tick_opened else POST_INPUT_CHANGE_TIMEOUT_S
+                    feedback_start = perf_counter()
                     new_view = await self.watcher.wait_for_change(before_seq, timeout_s=timeout_s)
+                    record["ticks"][-1]["feedback_ms"] = round((perf_counter() - feedback_start) * 1000)
                     if new_view is not None:
                         view = new_view
                     # wtype can span several repaints. The first changed frame may contain
@@ -888,7 +941,8 @@ class ContinuousLoop:
             self.watcher.set_active(False)
             with suppress(RuntimeError, OSError, ValueError):
                 await self.held.release()
-            record["total_after_detection_ms"] = stt_ms + round((perf_counter() - started) * 1000)
+            latency.report(record, speech_end)
+            self._latency = None
             record["usage"] = task_usage(record)
             if record["outcome"] in ("interrupted", "failed"):
                 self._sent_static_context = False

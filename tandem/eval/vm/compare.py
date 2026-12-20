@@ -18,6 +18,7 @@ from tandem.pi_planner import PiRpcPlanner
 from freefall.providers.base import ProviderError
 from tandem.durable_planner import DurablePlanner
 from tandem.eval.planner import DEEPSEEK, TERRA
+from tandem.fireworks import FIREWORKS_MODELS
 from tandem.eval.vm.boot import check_host
 from tandem.eval.vm.display import Display, highlighted_menu_row, observe_display
 from tandem.eval.vm.host import guest_session, read_display, record_environment, sample_workspace
@@ -26,7 +27,7 @@ from tandem.eval.vm.tasks import BY_NAME, PlannerTask, grade_trial, screen_route
 from tandem.usage import totals
 from tandem.stream_planner import LoopPlanner, TurnMetrics
 
-MODELS = {"scripted": "scripted", "go": DEEPSEEK, "terra": TERRA}
+MODELS = {"scripted": "scripted", "go": DEEPSEEK, "go-fast": DEEPSEEK + "-fast", "terra": TERRA, **FIREWORKS_MODELS}
 DESKTOP = """
 This Omarchy desktop provides text observations only. Each turn includes an untrusted OCR reading of the display.
 Use open, press, type, wait, done or noop. Give one command, then check the next observation.
@@ -34,13 +35,12 @@ Calculator is installed. Verify the result before saying done.
 """.strip()
 
 
-def create_planner(name: str, workdir: str) -> LoopPlanner | None:
+def create_planner(name: str, workdir: str, *, image_history: int = 0) -> LoopPlanner | None:
     """Keep credentials, provider transport and fresh conversation state on the host."""
-    if name == "terra":
-        return DurablePlanner("openai", TERRA, cwd=workdir, image_history=0)
-    if name == "go":
-        return DurablePlanner("go", DEEPSEEK, cwd=workdir, image_history=0)
-    return None
+    if name == "scripted":
+        return None
+    provider = "openai" if name == "terra" else "fireworks" if name in FIREWORKS_MODELS else "go"
+    return DurablePlanner(provider, MODELS[name], cwd=workdir, image_history=image_history)
 
 
 async def plan_turn(planner: LoopPlanner, event: dict, display: Display) -> dict:

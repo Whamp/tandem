@@ -43,6 +43,8 @@ class SpeechEvent:
     text: str
     stt_ms: int
     utterance_id: int
+    speech_end: float | None = None
+    detected: float | None = None
 
 
 class StreamingTranscriber(Protocol):
@@ -172,9 +174,12 @@ async def speech_events(
     last_partial = ""
     feed_bytes = max(CHUNK_BYTES, feed_frames * CHUNK_BYTES)
 
+    speech_end = None
     async for raw_chunk in chunks:
         chunk = preprocess(raw_chunk) if preprocess is not None else raw_chunk
         speaking = voiced(chunk)
+        if speaking:
+            speech_end = perf_counter()
         if not active:
             lead.append(chunk)
             consecutive = consecutive + 1 if speaking else 0
@@ -249,7 +254,7 @@ async def speech_events(
                 yield SpeechEvent("stop", final_text, stt_ms, utterance_id)
                 return
             if final_text:
-                yield SpeechEvent("final", final_text, stt_ms, utterance_id)
+                yield SpeechEvent("final", final_text, stt_ms, utterance_id, speech_end, t0)
             else:
                 # Clear the non-auto-resetting "Hearing speech" indicator on empty transcripts.
                 status(idle_status)

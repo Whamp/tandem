@@ -71,6 +71,7 @@ class StreamingGuestPlanner:
         self.channel = channel
         self.name = settings["planner"]
         self.supports_images = settings["images"]
+        self.image_history = settings.get("image_history", 0)
         self.has_thread = False
         self.last_metrics = TurnMetrics()
         self.disturbance = ""
@@ -126,7 +127,11 @@ class StreamingGuestPlanner:
                 await asyncio.to_thread(read_message, self.channel)
                 yield line
                 event = {"event": "next"}
-                if line.strip().lower() == "noop" or (parsed and parsed.verb == "done"):
+                if (
+                    line.strip().lower() == "noop"
+                    or (parsed and parsed.verb == "done")
+                    or (self.image_history and line.startswith("recall "))
+                ):
                     event["usage_only"] = True
         finally:
             send_message(self.channel, {"event": "close", "interrupted": self.interrupted})

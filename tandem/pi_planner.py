@@ -282,7 +282,7 @@ class PiRpcPlanner:
                 extra_frames = ()
             else:
                 extra_frames = extra_frames[-(self.image_history - 1) :]
-        if self._turns == 0 and extra_frames:
+        if extra_frames and (self._turns == 0 or self.image_history is not None):
             for prev in extra_frames:
                 if prev.jpeg and not prev.meta.get("password"):
                     images.append(_image_content(prev))

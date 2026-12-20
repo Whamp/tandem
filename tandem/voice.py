@@ -470,7 +470,14 @@ class VoiceSession:
                     summary = ("Opened " if self.live else "Would open ") + " -> ".join(actions)
                     loop.note_external_action(transcript, summary)
                     continue
-                await loop.submit_speech(transcript, stt_ms=event.stt_ms, replay=replay, wait=replay)
+                await loop.submit_speech(
+                    transcript,
+                    stt_ms=event.stt_ms,
+                    replay=replay,
+                    wait=replay,
+                    speech_end=None if replay else event.speech_end,
+                    detected=event.detected,
+                )
         finally:
             self.stop.trigger("listener closed")
             await loop.stop_all()

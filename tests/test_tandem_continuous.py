@@ -1472,3 +1472,102 @@ def test_pi_rpc_planner_streams_lines_elides_images_and_tracks_cache() -> None:
             await planner.close()
 
     asyncio.run(run())
+
+
+def test_recall_is_read_only_and_timed_separately_from_input() -> None:
+    async def run() -> None:
+        class VisionPlanner(ScriptedLoopPlanner):
+            image_history = 2
+
+        planner = VisionPlanner([["wait 1"], ["wait 1"], ["recall 1", "press w"], ["press right"], ['done "ok"']])
+        traces = []
+        loop = continuous.ContinuousLoop(
+            planner=planner,
+            names={},
+            live=True,
+            drive=True,
+            stop=KillSwitch(),
+            on_trace=lambda _, rec: traces.append(rec),
+        )
+        with (
+            patch.object(screen, "active_window", AsyncMock(return_value=WINDOW)),
+            patch.object(screen, "screenshot", AsyncMock(return_value=make_jpeg())),
+            patch.object(screen, "accessible", AsyncMock(return_value=[])),
+            patch.object(perception, "command", AsyncMock(return_value="[]")),
+            patch.object(continuous, "execute_input", AsyncMock()) as posted,
+        ):
+            await loop.start()
+            try:
+                await loop.submit_speech("Hey Tandem, next week", stt_ms=12, wait=True)
+                assert posted.await_count == 1
+                assert planner.calls[3]["extra_frames"] == (planner.calls[0]["frame"],)
+                assert "Recalled #1" in planner.calls[3]["text"]
+                assert "Current #4" in planner.calls[3]["text"]
+                assert not planner.calls[4]["extra_frames"]
+                trace = traces[-1]
+                assert 12 <= trace["first_action_ms"] < trace["first_input_ms"] <= trace["total_after_detection_ms"]
+                assert "first_screen_change_ms" not in trace
+                assert trace["ticks"][3]["feedback_ms"] >= 0
+                assert trace["ticks"][2]["recalled"] == 1
+            finally:
+                await loop.stop_all()
+
+    asyncio.run(run())
+
+
+def test_recall_cannot_restore_a_protected_or_expired_screen() -> None:
+    from tandem.screenshot_recovery import ScreenshotRecovery
+
+    history = ScreenshotRecovery(2)
+    frame = Frame(b"screen", 20, 10, 1, label="editor")
+    for tick in range(1, 9):
+        history.observe(tick, frame, ())
+    assert not history.request("recall 1")
+    assert history.request("recall 4")
+    frame.meta["password"] = True
+    assert history.observe(9, frame, ()) == ("", ())
+    assert not history.request("recall 4")
+    frame.meta.clear()
+    for limit in (0, 1):
+        restricted = ScreenshotRecovery(limit)
+        restricted.observe(1, frame, ())
+        assert not restricted.request("recall 1")
+
+
+def test_latency_uses_first_changed_frame_and_includes_speech_pause() -> None:
+    from tandem.latency import RequestLatency
+
+    times = RequestLatency(10.0)
+    frame = Frame(b"frame", 10, 20, 10)
+    snapshot = screen.Snapshot(WINDOW, frame, continuous.ElementTable(1, 1, 10, 20, {}), [])
+    times.observe(snapshot)
+    assert times.change_ms is None
+    times.dispatch_ms = 250
+    frame.changed = False
+    times.observe(snapshot)
+    frame.changed = True
+    record = {}
+    with patch("tandem.latency.perf_counter", side_effect=[10.3, 11]):
+        times.observe(snapshot)
+        times.observe(snapshot)
+        times.report(record, 9.648)
+    assert record["first_screen_change_ms"] == 300
+    assert record["after_speech_ms"] == {"first_input_ms": 602, "first_screen_change_ms": 652, "total_ms": 1352}
+
+
+def test_pi_durable_recall_replaces_previous_image_on_warm_turn() -> None:
+    async def run() -> None:
+        transport = AsyncMock()
+        transport.recv.side_effect = [{"type": "agent_settled"}] * 3
+        planner = pi_planner.PiRpcPlanner(model="test", thinking="low", transport_factory=lambda *_: transport)
+        planner.image_history = 2
+        old, previous, current = [Frame(data, 20, 20, 1) for data in (b"old", b"prev", b"now")]
+        for frame in (previous, current, Frame(b"secret", 20, 20, 2, meta={"password": True})):
+            async for _ in planner.stream_turn("test", system_prompt="sys", frame=frame, extra_frames=(previous, old)):
+                pass
+        sent = [call.args[0] for call in transport.send.await_args_list]
+        assert [image["data"] for image in sent[1]["images"]] == [old.b64(), current.b64()]
+        assert "images" not in sent[2]
+        await planner.close()
+
+    asyncio.run(run())
