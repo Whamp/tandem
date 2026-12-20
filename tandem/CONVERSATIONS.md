@@ -451,3 +451,70 @@ cover dispatch, cancellation, prefetch denial, protected frames and costs.
 The [measurement rows](eval/replays/coordination.jsonl) exclude images and
 transcripts. These are small regression checks with overlapping runs and
 different work per variant. They do not establish a speedup or model ranking.
+
+### Scaling concurrency past the old four-read and two-subagent ceilings
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner go-fast --scenario reads-7
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner standard --scenario subagents-6
+.venv/bin/python -m tandem.eval.concurrency --planner terra --scenario skydive-brief
+```
+
+The [concurrency benchmark](eval/concurrency.py) removes both arbitrary count
+caps (`ReadBatch` and `consult`) while keeping real shared-state constraints
+(one read per handle-table provider or shared browser bridge per batch, serial
+desktop input, and safety checks). Each scenario runs two turns on one root
+worker: a high-fan-out request followed by a follow-up or spoken redirect that
+must answer from memory with zero redundant reads or subagents.
+
+- **`reads-2/4/6/7`:** Heterogeneous synthetic app latencies (`calendar` 450 ms,
+  `email` 380 ms, `executor` 340 ms, `signal` 300 ms, `t3` 240 ms, `done` 180 ms,
+  `spotify` 120 ms; 2.01 s total serial I/O at `reads-7` vs 450 ms critical path).
+- **`subagents-1/2/4/6`:** Independent vendor quote evaluations dispatched via
+  parallel `consult` subagents, followed by disqualifying the winner on Turn 2.
+- **`skydive-brief`:** Five native reads plus three parallel `consult` subagents
+  in one turn, opening a simulated Write window and drafting a summary line, then
+  replacing the cheapest vendor with the runner-up via `Ctrl+A` on Turn 2.
+- **`--serial`:** Wraps fixture apps and helpers in a benchmark-only semaphore so
+  production code stays cap-free while measuring serial wall-clock baselines.
+
+All 36 live runs (12 scenarios × 3 planners, [concurrency.jsonl](eval/replays/concurrency.jsonl))
+were factually correct on both turns with one root worker, zero Turn-2 re-reads,
+and zero rate-limit or helper errors.
+
+#### Native read fan-out (Turn 1 / total wall time, seconds)
+
+| Planner | `reads-2` | `reads-4` | `reads-6` | `reads-7` | `reads-7` serial | `reads-7` peak / I/O saved | `reads-7` base USD |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
+| Go Fast | 1.73 / 2.37 s | 1.59 / 2.19 s | 1.79 / 2.32 s | 1.70 / 2.27 s | 3.20 / 3.68 s | peak 7 / 1,563 ms | $0.00112 |
+| Fireworks Standard | 2.30 / 3.12 s | 2.43 / 3.29 s | 2.55 / 3.42 s | 2.52 / 3.43 s | 4.18 / 4.96 s | peak 7 / 1,564 ms | $0.00054 |
+| Terra | 4.76 / 5.78 s | 4.29 / 5.93 s | 4.70 / 5.95 s | 4.91 / 6.13 s | 5.95 / 7.12 s | peak 7 / 1,564 ms | $0.00309 |
+
+#### Subagent fan-out and combined Skydive workflow (Turn 1 / total wall time, seconds)
+
+| Planner | `subagents-1` | `subagents-2` | `subagents-4` | `subagents-6` | `subagents-6` serial | `skydive-brief` | `skydive-brief` serial | `skydive-brief` peak / USD |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Go Fast | 1.80 / 2.32 s | 1.80 / 2.31 s | 2.41 / 2.81 s | 2.25 / 2.67 s | 6.00 / 6.42 s | 3.57 / 4.66 s | 10.81 / 12.16 s | peak 8 / $0.00367 |
+| Fireworks Standard | 2.69 / 3.51 s | 3.20 / 4.00 s | 3.43 / 4.30 s | 4.30 / 5.98 s | 8.65 / 9.40 s | 6.38 / 8.73 s | 9.66 / 12.24 s | peak 6 / $0.00209 |
+| Terra | 8.59 / 9.58 s | 7.03 / 8.53 s | 8.75 / 10.71 s | 9.84 / 11.27 s | 19.93 / 21.23 s | 9.90 / 13.08 s | 14.98 / 19.74 s | peak 4 / $0.01213 |
+
+#### Key findings and limits
+
+- **Read latency stays flat past four apps:** Scaling from 2 to 7 apps left total
+  wall time essentially unchanged on all three planners, saving ~1.56 s of I/O
+  at `reads-7` with identical token cost to serial execution.
+- **Six concurrent subagents ran cleanly with 2.0–2.7× Turn-1 speedup:** Across
+  all three planners, `subagents-6` finished Turn 1 in 2.25 s vs 6.00 s serial on
+  Go Fast (2.67×), 4.30 s vs 8.65 s on Fireworks Standard (2.01×), and 9.84 s vs
+  19.93 s on Terra (2.03×). Cost scaled linearly with subagent count because each
+  `consult` spawns a fresh Pi Durable worker (`node worker.mjs`) with an uncached
+  prompt prefix.
+- **Token-streaming speed governs simultaneous peak concurrency:** On `skydive-brief`,
+  Go Fast streamed all 8 lines quickly enough to reach `peak=8` (3.57 s vs 10.81 s
+  serial, 3.03× faster on Turn 1). Terra streamed slowly enough that the fast native
+  reads completed before the three `consult` lines finished streaming, capping its
+  simultaneous peak at 4 (`io_saved_ms=900 ms`, failing the strict `peak >= 5`
+  check even though all 8 operations ran in one turn and saved 5.08 s on Turn 1).
+- **Limits:** Single trial per cell on synthetic app fixtures and a simulated
+  Write surface, excluding live microphone capture and real external API rate
+  limits. API USD values are base-rate estimates (Terra is subscription-billed).

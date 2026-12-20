@@ -12,8 +12,9 @@ from freefall.decide.base import Question
 from tandem.decisions import DesktopDecider
 from tandem.usage import token_counts
 
-# Some providers issue mutable handles (e.g. D1 and M1). Never run two
-# operations against the same handle table or shared browser bridge together.
+# Some providers issue mutable handles (e.g. D1 and M1) or share one browser
+# bridge (browser + messages). Never run two operations against the same
+# handle table or shared bridge together.
 _READS = {
     "calendar": {"today", "week", "days", "search"},
     "email": {"recent", "stats", "search", "read"},
@@ -21,9 +22,12 @@ _READS = {
     "t3": {"projects", "list", "read"},
     "spotify": {"status"},
     "browser": {"status", "tabs", "read", "snapshot"},
+    "messages": {"recent", "list", "unread", "search", "code"},
+    "signal": {"status", "contacts", "groups", "recent"},
     "executor": {"status", "tools", "search", "describe"},
 }
-_ALIASES = {"mail": "email", "media": "spotify", "web": "browser", "exec": "executor"}
+_ALIASES = {"mail": "email", "media": "spotify", "web": "browser", "sms": "messages", "exec": "executor"}
+_CONFLICT_KEYS = {"messages": "browser"}
 
 
 def read_provider(line: str) -> str | None:
@@ -40,7 +44,9 @@ def read_provider(line: str) -> str | None:
     name = _ALIASES.get(parts[0], parts[0])
     if name == "browser" and parts[1] == "read" and (len(parts) != 3 or not re.fullmatch("B[0-9]+", parts[2])):
         return None
-    return name if parts[1] in _READS.get(name, ()) else None
+    if parts[1] not in _READS.get(name, ()):
+        return None
+    return _CONFLICT_KEYS.get(name, name)
 
 
 class ReadBatch:
@@ -53,7 +59,7 @@ class ReadBatch:
         self.spans: list[dict] = []
 
     def start(self, key: str, work: Callable[[], Awaitable[Any]]) -> bool:
-        if key in self.tasks or len(self.tasks) >= 4:
+        if key in self.tasks:
             return False
 
         async def run():

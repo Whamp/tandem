@@ -132,9 +132,10 @@ native "email recent"
 ```
 
 Each line completes the safety check in order. Approved independent reads
-start immediately, even while the model is generating more commands. Up
-to four reads can overlap. Providers that issue handles are limited to one
-operation per batch. Browser reads need an existing tab handle. After
+start immediately, even while the model is generating more commands, with no
+arbitrary read-count cap. Providers that issue mutable handles (or share one
+browser bridge, such as `browser` and `messages`) are limited to one operation
+per batch. Browser reads need an existing tab handle. After
 a read batch the planner receives results in command order before it can
 issue a dependent action. Writes, confirmations and desktop inputs remain
 serial. Dry runs send no input or native calls.
@@ -151,8 +152,9 @@ Only approved read operations qualify. A denial discards the launch.
 After the switch, the planner gets the new view before targeting an input.
 A popup or redirect must never inherit a pending keystroke.
 
-Pi Durable can ask up to two read-only subagents per batch via
-`consult "self-contained question"`. A helper uses the same model and
+Pi Durable can launch multiple read-only subagents concurrently per batch via
+`consult "self-contained question"`, with no arbitrary subagent ceiling. A
+helper uses the same model and
 reasoning setting, with just the question and the eligible current frame.
 It returns untrusted text and cannot operate the desktop. With explicit
 `--jev-screen`, the planner can use `inspect` alongside these reads to ask

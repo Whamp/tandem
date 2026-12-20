@@ -328,3 +328,278 @@ def test_inspection_prompt_advertises_only_available_tools():
         loop, _ = make_loop(cls([]), service=AsyncMock(), jev_screen=True)
         assert "inspect runs" in loop._system_prompt
         assert ('consult "' in loop._system_prompt) == (cls == HelperPlanner)
+
+
+def test_more_than_four_native_reads_overlap_in_command_order():
+    async def run():
+        commands = [
+            ("calendar", 'native "calendar today"', "Sync 14:00"),
+            ("email", 'native "email recent"', "Blocker from Alex"),
+            ("done", 'native "done open"', "Ship v2"),
+            ("t3", 'native "t3 projects"', "Tandem"),
+            ("signal", 'native "signal recent"', "On my way"),
+            ("spotify", 'native "spotify status"', "Playing"),
+        ]
+        gate = asyncio.Event()
+        started = 0
+
+        async def execute(text, stop):
+            nonlocal started
+            started += 1
+            if started == len(commands):
+                gate.set()
+            await asyncio.wait_for(gate.wait(), 1)
+            for _, line, value in commands:
+                if line == f'native "{text}"':
+                    return value
+            raise AssertionError(text)
+
+        apps = [provider(name, execute) for name, _, _ in commands]
+        planner = ScriptedLoopPlanner([[line for _, line, _ in commands], ['done "All six checked"']])
+        loop, traces = make_loop(planner, providers=apps)
+        await loop.submit_speech("Hey Tandem, check calendar, email, done, t3, signal, and spotify", wait=True)
+        assert traces[0]["outcome"] == "done", traces[0].get("error")
+        assert traces[0]["ticks"][0]["parallel_peak"] == 6
+        assert [s["line"] for s in traces[0]["steps"]] == [line for _, line, _ in commands]
+        receipt_prompt = planner.calls[1]["text"]
+        positions = [receipt_prompt.index(value) for _, _, value in commands]
+        assert positions == sorted(positions)
+        assert len(loop.native.command_cards("check calendar email done t3 signal spotify")) == 6
+
+    asyncio.run(run())
+
+
+def test_more_than_two_subagents_overlap_with_reads_and_close_cleanly():
+    async def run():
+        barrier = asyncio.Event()
+        active = 0
+        helpers = []
+
+        def make_helper():
+            idx = len(helpers) + 1
+
+            class SlowHelper(ScriptedLoopPlanner):
+                async def stream_turn(self, *args, **kwargs):
+                    nonlocal active
+                    active += 1
+                    if active == 6:
+                        barrier.set()
+                    await asyncio.wait_for(barrier.wait(), 1)
+                    async for line in super().stream_turn(*args, **kwargs):
+                        yield line
+
+            helper = SlowHelper([[f"Answer-{idx}"]])
+            helper.close = AsyncMock()
+            helpers.append(helper)
+            return helper
+
+        async def read(text, stop):
+            nonlocal active
+            active += 1
+            if active == 6:
+                barrier.set()
+            await asyncio.wait_for(barrier.wait(), 1)
+            return f"Data:{text}"
+
+        lines = [
+            'native "calendar today"',
+            'native "email recent"',
+            'consult "Check option 1"',
+            'consult "Check option 2"',
+            'consult "Check option 3"',
+            'consult "Check option 4"',
+        ]
+        planner = HelperPlanner([lines, ['done "Synthesized all 6"']])
+        planner.assistant.side_effect = make_helper
+        apps = [provider("calendar", read), provider("email", read)]
+        loop, traces = make_loop(planner, providers=apps)
+        await loop.submit_speech("Hey Tandem, check calendar, email, and four options", wait=True)
+        assert traces[0]["outcome"] == "done", traces[0].get("error")
+        assert traces[0]["ticks"][0]["parallel_peak"] == 6
+        assert traces[0]["usage"]["helpers"]["calls"] == 4
+        assert len(helpers) == 4 and all(h.close.await_count == 1 for h in helpers)
+        reply_prompt = planner.calls[1]["text"]
+        for expected in ("Data:calendar today", "Data:email recent", "Answer-1", "Answer-2", "Answer-3", "Answer-4"):
+            assert expected in reply_prompt
+
+    asyncio.run(run())
+
+
+def test_shared_browser_bridge_and_duplicate_provider_still_serialize():
+    from tandem.planner_work import read_provider
+
+    assert read_provider('native "messages recent"') == "browser"
+    assert read_provider('native "sms unread"') == "browser"
+    assert read_provider('native "signal recent"') == "signal"
+
+    async def run():
+        seen = []
+
+        async def execute(text, stop):
+            seen.append(text)
+            await asyncio.sleep(0.02)
+            return f"ok:{text}"
+
+        apps = [provider("browser", execute), provider("messages", execute)]
+        planner = ScriptedLoopPlanner([['native "browser tabs"', 'native "messages recent"'], ['done "handled"']])
+        loop, traces = make_loop(planner, providers=apps)
+        await loop.submit_speech("Hey Tandem, check browser tabs and messages", wait=True)
+        assert seen == ["browser tabs"]
+        assert "duplicate provider in read batch" in planner.calls[1]["text"]
+        assert "ok:browser tabs" in planner.calls[1]["text"]
+
+    asyncio.run(run())
+
+
+def test_interruption_cancels_many_reads_and_subagents_and_closes_every_helper():
+    async def run():
+        all_started = asyncio.Event()
+        started = 0
+        cancelled = 0
+        helpers = []
+
+        def make_helper():
+            class HangingHelper(ScriptedLoopPlanner):
+                async def stream_turn(self, *args, **kwargs):
+                    nonlocal started, cancelled
+                    started += 1
+                    if started == 8:
+                        all_started.set()
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        cancelled += 1
+                        raise
+                    yield "never"
+
+            helper = HangingHelper([])
+            helper.close = AsyncMock()
+            helpers.append(helper)
+            return helper
+
+        async def hang(text, stop):
+            nonlocal started, cancelled
+            started += 1
+            if started == 8:
+                all_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled += 1
+                raise
+
+        apps = [provider(n, hang) for n in ("calendar", "email", "done", "t3", "signal")]
+        lines = [
+            'native "calendar today"',
+            'native "email recent"',
+            'native "done open"',
+            'native "t3 projects"',
+            'native "signal recent"',
+            'consult "Audit 1"',
+            'consult "Audit 2"',
+            'consult "Audit 3"',
+        ]
+        planner = HelperPlanner([lines, ['done "redirected"']])
+        planner.assistant.side_effect = make_helper
+        loop, traces = make_loop(planner, providers=apps)
+        await loop.submit_speech("Hey Tandem, gather everything")
+        await asyncio.wait_for(all_started.wait(), 1)
+        await loop.on_speech_onset()
+        await asyncio.wait_for(loop.submit_speech("Stop, never mind", wait=True), 1)
+        assert traces[0]["outcome"] == "interrupted"
+        assert cancelled == 8
+        assert len(helpers) == 3 and all(h.close.await_count == 1 for h in helpers)
+
+    asyncio.run(run())
+
+
+def test_concurrency_eval_grades_reads_subagents_mixed_and_serial_mode(monkeypatch):
+    from tandem.eval import concurrency
+
+    # Speed up fixture delays for offline unit testing while keeping real overlap measurable.
+    fast_specs = {k: {**v, "delay_s": 0.03} for k, v in concurrency.APP_SPECS.items()}
+    monkeypatch.setattr(concurrency, "APP_SPECS", fast_specs)
+
+    assert [o.total for o in concurrency.QUOTE_OPTIONS] == [2616, 2543, 2586, 2540, 2572, 2525]
+
+    class WorkerPlanner(HelperPlanner):
+        def __init__(self, turns, worker_id="w-1"):
+            super().__init__(turns)
+            self._worker_id = worker_id
+
+        async def stream_turn(self, *args, **kwargs):
+            async for line in super().stream_turn(*args, **kwargs):
+                self.last_metrics.worker_id = self._worker_id
+                yield line
+            self.last_metrics.worker_id = self._worker_id
+
+        async def finish_before_replan(self, stream):
+            async for _ in stream:
+                pass
+
+    async def run():
+        # 1. reads-7 unlimited passes with peak 7 and real I/O overlap; serial mode drops io_overlap_ms to 0.
+        read_turns = [
+            [
+                'native "calendar today"',
+                'native "email recent"',
+                'native "done open"',
+                'native "t3 projects"',
+                'native "signal recent"',
+                'native "executor status"',
+                'native "spotify status"',
+            ],
+            [
+                'done "Launch sync 14:30 in Redwood, blocker webhook timeout, card Finalize changelog, '
+                'T3 Aurora, badge 13:45, cluster staging-west, track Night Drive"'
+            ],
+            ['done "10:15"'],
+        ]
+        for serial in (False, True):
+            planner = WorkerPlanner(read_turns, "w-1")
+            res = await concurrency.run_scenario(planner, "go-fast", "reads-7", serial=serial)
+            assert res["correct"] is True
+            assert res["one_worker"] is True
+            if serial:
+                assert res["io_overlap_ms"] == 0
+                assert res["passed"] is False
+            else:
+                assert res["peak"] == 7
+                assert res["io_overlap_ms"] > 0
+                assert res["passed"] is True
+
+        # 2. skydive-brief crosses both old ceilings (5 reads + 3 subagents + Write draft + redirect).
+        def make_helper():
+            h = ScriptedLoopPlanner([["2543"]])
+            h.delay_s = 0.03
+            h.close = AsyncMock()
+            return h
+
+        mixed_turns = [
+            [
+                'native "calendar today"',
+                'native "email recent"',
+                'native "done open"',
+                'native "t3 projects"',
+                'native "signal recent"',
+                'consult "Alpha"',
+                'consult "Beta"',
+                'consult "Gamma"',
+            ],
+            ['open "Write"'],
+            [
+                'type "Launch sync 14:30 in Redwood, blocker webhook timeout, card Finalize changelog, T3 Aurora, badge 13:45, Beta $2543"'
+            ],
+            ['done "Drafted in Write"'],
+            ["press ctrl+a", 'type "Launch sync 14:30 in Redwood, Gamma $2586"'],
+            ['done "Updated Write"'],
+        ]
+        planner = WorkerPlanner(mixed_turns, "w-mix")
+        planner.assistant.side_effect = make_helper
+        res = await concurrency.run_scenario(planner, "go-fast", "skydive-brief")
+        assert res["passed"] is True, res
+        assert res["peak"] == 8
+        assert res["turn1_helpers"] == 3
+        assert res["no_reread_t2"] is True
+
+    asyncio.run(run())
