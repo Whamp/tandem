@@ -25,6 +25,30 @@ STOP = {"stop", "stop listening", "turn off tandem", "go to sleep"}
 REQUEST = re.compile(
     r"(?:(?:can|could|would) you )?(?:please )?(?:open|show(?: me)?|switch to|go to|bring up|focus|launch|take me to|pull up) (.+?)(?: please)?$"
 )
+_TTS_NOUNS = r"(?:text to speech|t t s|tts|voice replies|spoken replies|voice output|speech|voice|read aloud)"
+_TTS_OFF_RE = re.compile(
+    rf"^(?:(?:please )?(?:turn off|disable|mute|stop) {_TTS_NOUNS}"
+    rf"|(?:please )?(?:turn|switch) {_TTS_NOUNS} off"
+    rf"|{_TTS_NOUNS} off"
+    rf"|(?:please )?(?:mute tandem|stop talking|stop speaking|be quiet|quiet mode|silent mode))(?: please)?$"
+)
+_TTS_ON_RE = re.compile(
+    rf"^(?:(?:please )?(?:turn on|enable|unmute|start) {_TTS_NOUNS}"
+    rf"|(?:please )?(?:turn|switch) {_TTS_NOUNS} on"
+    rf"|{_TTS_NOUNS} on"
+    rf"|(?:please )?(?:unmute tandem|speak replies|read replies aloud|talk to me))(?: please)?$"
+)
+
+
+def tts_toggle_intent(text: str) -> bool | None:
+    """Return True to enable TTS, False to disable TTS, or None for other speech."""
+    if not text:
+        return None
+    if _TTS_OFF_RE.fullmatch(text):
+        return False
+    if _TTS_ON_RE.fullmatch(text):
+        return True
+    return None
 
 
 def app_names(path: Path | None = None) -> dict[str, str]:

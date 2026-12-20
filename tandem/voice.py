@@ -42,7 +42,7 @@ from tandem.tts import (
     Speaker,
     has_pipewire_aec,
 )
-from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
+from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice, tts_toggle_intent
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
 from tandem.teaching import Teacher, sample
@@ -148,6 +148,7 @@ class VoiceSession:
         status: Callable[[str], None] = print,
         loop_planner: LoopPlanner | None = None,
         speaker: Speaker | None = None,
+        speak_enabled: bool = False,
         confirmations: bool = False,
         barge_in: str = "auto",
     ):
@@ -161,6 +162,7 @@ class VoiceSession:
         self.loop_planner = loop_planner
         self.status = status
         self.speaker = speaker
+        self.speak_enabled = speak_enabled and speaker is not None
         self.confirmations = confirmations
         self.barge_in = barge_in
         self.has_aec = False
@@ -396,6 +398,10 @@ class VoiceSession:
                 self.previous = str(record.get("transcript", ""))
                 asyncio.get_running_loop().run_in_executor(None, save_voice, voice_id, record)
 
+        def speak_if_enabled(text: str) -> None:
+            if self.speak_enabled and self.speaker is not None:
+                self.speaker.speak(text)
+
         loop = ContinuousLoop(
             planner=self.loop_planner,
             names=self.names,
@@ -403,7 +409,7 @@ class VoiceSession:
             drive=self.drive,
             stop=self.stop,
             status=self.status,
-            speak=self.speaker.speak if self.speaker is not None else None,
+            speak=speak_if_enabled if self.speaker is not None else None,
             on_barge_in=self.speaker.cancel if self.speaker is not None and self.barge_in != "off" else None,
             service=self.service,
             jev_screen=self.jev_screen,
@@ -486,6 +492,22 @@ class VoiceSession:
                 if not text:
                     self.status(idle)
                     continue
+                tts_toggle = tts_toggle_intent(text)
+                if tts_toggle is not None:
+                    if not tts_toggle:
+                        self.speak_enabled = False
+                        if self.speaker is not None:
+                            self.speaker.cancel()
+                        self.status("Spoken replies off")
+                    elif self.speaker is not None and await self.speaker.warm():
+                        self.speak_enabled = True
+                        self.status("Spoken replies on")
+                        if not replay:
+                            self.speaker.speak("Spoken replies on.")
+                    else:
+                        self.speak_enabled = False
+                        self.status("Spoken replies unavailable")
+                    continue
                 # Fast local app/workspace switching while keeping the continuous loop's memory in sync.
                 actions = navigation_plan(text, self.names)
                 if actions:
@@ -562,14 +584,16 @@ async def run_voice(args: argparse.Namespace) -> None:
             "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL),
         }[args.planner]
         speak_opt = getattr(args, "speak", None)
-        want_speak = bool(args.live and not args.wav) if speak_opt is None else bool(speak_opt)
+        speak_enabled = bool(speak_opt) if speak_opt is not None else False
+        # Keep KokoroSpeaker attached in live mic mode (unless --no-speak) so voice commands can toggle TTS live.
+        attach_speaker = speak_enabled or (bool(args.live and not args.wav) and speak_opt is not False)
         speaker: Speaker | None = (
             KokoroSpeaker(
                 url=getattr(args, "tts_url", None),
                 voice=getattr(args, "tts_voice", DEFAULT_TTS_VOICE),
                 speed=getattr(args, "tts_speed", DEFAULT_TTS_SPEED),
             )
-            if want_speak
+            if attach_speaker
             else None
         )
         confirm_opt = getattr(args, "confirm", None)
@@ -580,6 +604,7 @@ async def run_voice(args: argparse.Namespace) -> None:
             status=status,
             loop_planner=loop_planner,
             speaker=speaker,
+            speak_enabled=speak_enabled,
             confirmations=bool(confirm_opt) if confirm_opt is not None else False,
             barge_in=getattr(args, "barge_in", "auto"),
         )
@@ -623,8 +648,9 @@ async def run_voice(args: argparse.Namespace) -> None:
         warm = asyncio.create_task(warm_target.warm()) if warm_target else None
         try:
             if speaker is not None:
-                await speaker.warm()
                 session.has_aec = has_pipewire_aec()
+                if session.speak_enabled:
+                    await speaker.warm()
             if planner and session.service is not None:
                 await session.service.start()
             if args.notify and not args.wav and trace_bucket():
@@ -740,7 +766,7 @@ def main() -> None:
         "--speak",
         action=argparse.BooleanOptionalAction,
         default=None,
-        help="Speak replies aloud via local Kokoro TTS (default: on in live mic mode, off in dry-run/wav)",
+        help="Start with spoken Kokoro TTS replies enabled (default: off; say 'turn on text to speech' or 'TTS off' anytime)",
     )
     parser.add_argument(
         "--tts-url",

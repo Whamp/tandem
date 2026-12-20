@@ -35,7 +35,7 @@ each time Tandem says it is done.
 - **Dry run is the default:** live input requires passing `--live` explicitly.
 - **Direct live drive:** `--live` enters Drive mode directly with modal confirmation dialogs off so voice workflows stay fluid. Pass `--confirm` to opt into per-action confirmation prompts, `--background` for background-only controls, or `--ask-drive` for the interactive Drive consent dialog.
 - **Instant stop control:** saying “Stop” or “Stop listening”, running `scripts/tandem off`, or triggering `KillSwitch` immediately interrupts active work, cuts off spoken playback, and releases held inputs.
-- **Spoken replies with barge-in:** in live mic mode, Tandem speaks planner replies aloud via a local OpenAI-compatible Kokoro TTS server (`http://127.0.0.1:8880`, pass `--no-speak` to disable) and cuts off immediately when you speak over it.
+- **Spoken replies on demand with barge-in:** spoken replies via local Kokoro TTS (`http://127.0.0.1:8880`) start off by default; say “Turn on text to speech” / “TTS on” or “Turn off text to speech” / “TTS off” anytime (or pass `--speak` to start with speech on). Speaking over Tandem cuts playback immediately.
 - **Offline tests:** the pytest suite uses no network and sends no real desktop input.
 
 ## Quick Start

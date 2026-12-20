@@ -36,16 +36,22 @@ dialog (stored until logout in `$XDG_RUNTIME_DIR/tandem/drive-consent`).
 
 ### Spoken replies and barge-in
 
-In live microphone mode, Tandem speaks `say` updates and final `done` replies
-aloud using a local OpenAI-compatible Kokoro TTS server
-(`http://127.0.0.1:8880/v1/audio/speech`, configurable via `--tts-url`,
-`--tts-voice`, and `--tts-speed`). Replies are cleaned by
-[speakable.py](speakable.py) (~0.05–0.36 ms) and synthesized sentence-by-sentence
-while streaming raw 24 kHz PCM into PipeWire (`pw-cat` with 30 ms latency),
-keeping time-to-first-audio around 200–300 ms on multi-sentence replies instead
-of waiting seconds for whole-reply synthesis. If the local Kokoro server is
-unavailable, Tandem falls back cleanly to visual status updates. Pass
-`--no-speak` to disable spoken replies.
+Spoken replies start **off** by default so routine desktop actions stay silent.
+Say **“Turn on text to speech”** (or **“TTS on”**, **“Unmute voice”**,
+**“Speak replies”**) at any time to turn spoken replies on mid-session, and say
+**“Turn off text to speech”** (or **“TTS off”**, **“Mute voice”**,
+**“Stop talking”**) to mute them again—no keybinding or restart needed. Pass
+`--speak` to start with spoken replies on, or `--no-speak` to disable TTS
+completely.
+
+When enabled, Tandem speaks `say` updates and final `done` replies aloud using a
+local OpenAI-compatible Kokoro TTS server (`http://127.0.0.1:8880/v1/audio/speech`,
+configurable via `--tts-url`, `--tts-voice`, and `--tts-speed`). Replies are
+cleaned by [speakable.py](speakable.py) (~0.05–0.36 ms) and synthesized
+sentence-by-sentence while streaming raw 24 kHz PCM into PipeWire (`pw-cat` with
+30 ms latency), keeping time-to-first-audio around 200–300 ms on multi-sentence
+replies. If the local Kokoro server is unavailable, Tandem falls back cleanly to
+visual status updates.
 
 Barge-in cuts off playback immediately on speech onset or `"stop"`. With
 `--barge-in auto` (the default), Tandem checks whether PipeWire echo

@@ -18,6 +18,7 @@ from freefall.types import Frame
 from tandem import screen, voice
 from tandem.audio_filter import AdaptiveVoiceGate
 from tandem.continuous import ContinuousLoop
+from tandem.intent import normalize_voice, tts_toggle_intent
 from tandem.speakable import to_speakable_lines
 from tandem.speech import SpeechEvent
 from tandem.stream_planner import TurnMetrics
@@ -392,7 +393,7 @@ def test_run_voice_live_defaults_to_direct_drive_no_confirmations_and_speaker(mo
     ask_mock = AsyncMock(return_value=True)
     monkeypatch.setattr(voice, "ask_user", ask_mock)
 
-    # 1. Default --live: direct Drive, confirmations off, Kokoro speaker enabled, zero consent dialog!
+    # 1. Default --live: direct Drive, confirmations off, Kokoro attached (off until toggled by voice or --speak), zero consent dialog!
     args = Namespace(planner="fireworks", legacy_loop=False, live=True, notify=False, wav=None)
     asyncio.run(voice.run_voice(args))
     s = captured[-1]
@@ -400,9 +401,15 @@ def test_run_voice_live_defaults_to_direct_drive_no_confirmations_and_speaker(mo
     assert s.drive is True
     assert s.confirmations is False
     assert isinstance(s.speaker, KokoroSpeaker)
+    assert s.speak_enabled is False
     assert ask_mock.await_count == 0
 
-    # 2. Opt-in --confirm + --background + --no-speak
+    # 2. Opt-in --speak starts with spoken replies enabled.
+    args_speak = Namespace(planner="fireworks", legacy_loop=False, live=True, notify=False, wav=None, speak=True)
+    asyncio.run(voice.run_voice(args_speak))
+    assert captured[-1].speak_enabled is True
+
+    # 3. Opt-in --confirm + --background + --no-speak
     args2 = Namespace(
         planner="fireworks",
         legacy_loop=False,
@@ -418,6 +425,88 @@ def test_run_voice_live_defaults_to_direct_drive_no_confirmations_and_speaker(mo
     assert s2.drive is False
     assert s2.confirmations is True
     assert s2.speaker is None
+    assert s2.speak_enabled is False
+
+
+def test_tts_toggle_intent_matches_natural_voice_commands_and_ignores_other_requests() -> None:
+    for phrase in (
+        "Turn off text to speech",
+        "Hey Tandem, turn text to speech off",
+        "TTS off",
+        "T T S off",
+        "Mute voice",
+        "Stop talking",
+        "Quiet mode",
+    ):
+        assert tts_toggle_intent(normalize_voice(phrase)) is False, phrase
+
+    for phrase in (
+        "Turn on text to speech",
+        "Hey Tandem, turn text to speech on",
+        "TTS on",
+        "Unmute voice",
+        "Speak replies",
+        "Read replies aloud",
+    ):
+        assert tts_toggle_intent(normalize_voice(phrase)) is True, phrase
+
+    for phrase in (
+        "Ask T3 to turn off TTS in the config",
+        "Open Calculator",
+        "Stop listening",
+        "What is on my calendar?",
+    ):
+        assert tts_toggle_intent(normalize_voice(phrase)) is None, phrase
+
+
+def test_listen_continuous_toggles_tts_by_voice_without_calling_planner() -> None:
+    async def run() -> None:
+        planner = FakePlanner([['done "Done"']])
+        speaker = MagicMock(spec=KokoroSpeaker)
+        speaker.is_probable_echo.return_value = False
+        speaker.warm = AsyncMock(return_value=True)
+        speaker.speak = MagicMock()
+        speaker.cancel = MagicMock()
+        statuses: list[str] = []
+
+        session = voice.VoiceSession(
+            live=True,
+            planner="fireworks",
+            terra=None,
+            status=statuses.append,
+            loop_planner=planner,
+            speaker=speaker,
+            speak_enabled=False,
+            confirmations=False,
+        )
+        session.drive = True
+
+        async def fake_events(*_args, **_kwargs) -> AsyncIterator[SpeechEvent]:
+            yield SpeechEvent(kind="final", text="Hey Tandem, turn on text to speech", stt_ms=40, utterance_id=1)
+            yield SpeechEvent(kind="final", text="Turn off text to speech", stt_ms=40, utterance_id=2)
+            yield SpeechEvent(kind="stop", text="stop listening", stt_ms=30, utterance_id=3)
+
+        async def empty_chunks() -> AsyncIterator[bytes]:
+            if False:
+                yield b""
+
+        with (
+            patch("tandem.voice.speech_events", fake_events),
+            patch.object(ContinuousLoop, "start", new=AsyncMock()),
+            patch.object(ContinuousLoop, "stop_all", new=AsyncMock()),
+            patch.object(ContinuousLoop, "submit_speech", new=AsyncMock()) as submit_mock,
+        ):
+            await session.listen_continuous(empty_chunks(), MagicMock(), voiced=lambda _: False, replay=False)
+
+        assert submit_mock.await_count == 0
+        assert speaker.warm.await_count == 1
+        speaker.speak.assert_called_once_with("Spoken replies on.")
+        assert speaker.cancel.call_count >= 1
+        assert session.speak_enabled is False
+        assert "Spoken replies on" in statuses
+        assert "Spoken replies off" in statuses
+
+    asyncio.run(run())
 
 
 def test_listen_continuous_filters_echo_and_cancels_speaker_on_stop() -> None:
