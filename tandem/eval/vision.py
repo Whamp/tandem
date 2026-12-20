@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 
 from freefall.types import Frame
-from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner
+from tandem.durable_planner import DEFAULT_IMAGE_HISTORY, DurablePlanner, parse_image_history
 from tandem.eval.planner import DEEPSEEK, TERRA
 from tandem.fireworks import FIREWORKS_MODELS
 from tandem.usage import token_counts
@@ -85,7 +85,7 @@ def screenshot(task: str, index: int) -> Frame:
     return Frame(path.read_bytes(), 1024, 640, index)
 
 
-async def collect(route: str, output: Path, repeat: int, image_history: int = DEFAULT_IMAGE_HISTORY):
+async def collect(route: str, output: Path, repeat: int, image_history: int | None = DEFAULT_IMAGE_HISTORY):
     model = ROUTES[route]
     with tempfile.TemporaryDirectory() as work, output.open("x") as log:
         provider = "openai" if route == "pi" else "go" if route.startswith("go") else "fireworks"
@@ -128,6 +128,9 @@ if __name__ == "__main__":
     parser.add_argument("route", choices=ROUTES)
     parser.add_argument("output", type=Path)
     parser.add_argument("--repeat", type=int, default=1)
-    parser.add_argument("--image-history", type=int, default=DEFAULT_IMAGE_HISTORY)
+    parser.add_argument(
+        "--image-history",
+        default="all" if DEFAULT_IMAGE_HISTORY is None else str(DEFAULT_IMAGE_HISTORY),
+    )
     args = parser.parse_args()
-    asyncio.run(collect(args.route, args.output, args.repeat, args.image_history))
+    asyncio.run(collect(args.route, args.output, args.repeat, parse_image_history(args.image_history)))

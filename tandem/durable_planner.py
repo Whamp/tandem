@@ -16,7 +16,7 @@ from tandem.fireworks import FIREWORKS_MODELS
 from tandem.pi_planner import PiRpcPlanner, RpcTransport, _image_content
 from tandem.stream_planner import TurnMetrics, _clean_line
 
-DEFAULT_IMAGE_HISTORY = 2
+DEFAULT_IMAGE_HISTORY: int | None = None
 HELPER_MODES = ("fork", "warm", "cold")
 WORKER = Path(__file__).with_name("durable") / "worker.mjs"
 

@@ -170,13 +170,13 @@ sibling forks. It returns untrusted text and cannot operate the desktop.
 concurrent speculative branches inside the same worker, promote a winning fork
 to become the active conversation (restoring root compaction and instructions),
 and continue normal streaming turns directly from that fork while releasing
-rejected sibling branches. `ContinuousLoop(..., speculative_branching=True)`
-wires this into `open "App"` via [speculative.py](speculative.py), overlapping
+rejected sibling branches. `ContinuousLoop` enables speculative open branching by default
+(`speculative_branching=True`) via [speculative.py](speculative.py), overlapping
 next-tick planning with app-launch waits and adopting the branch (~1 ms) only
 when deterministic window matching confirms the target app opened cleanly.
-Pi Durable now also enables non-blocking background compaction by default
+Pi Durable now enables non-blocking background compaction by default
 (`backgroundTokens=32768`, `reserveTokens=16384`, `keepRecentTokens=20000`) and
-supports unlimited image retention (`image_history=None` / `--image-history all`)
+retains all screenshots by default (`DEFAULT_IMAGE_HISTORY = None` / `--image-history all`)
 to keep the prompt prefix append-only and cache-hot until background compaction
 rolls older turns and screenshots into a text summary. With explicit
 `--jev-screen`, the planner can use `inspect` alongside these reads to ask Jev

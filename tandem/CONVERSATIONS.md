@@ -40,9 +40,12 @@ agent-vault-run .venv/bin/python -m tandem.eval.vm.conversations --live --planne
 ```
 
 Real planners use Pi Durable at low reasoning. The default
-`--image-history 2` enables [read-only recall](CONTINUOUS.md#recovering-a-prior-view).
-Use one for the current image alone or zero to reproduce the text-only
-setting from earlier studies. The guest gets a transcript, so these
+`--image-history all` keeps every screenshot in the append-only conversation
+so provider prefix caches stay hot until Pi Durable's non-blocking background
+compaction summarizes older turns and drops their screenshots. Pass a positive
+integer (e.g. `--image-history 2`) to cap per-request screenshots with
+[read-only recall](CONTINUOUS.md#recovering-a-prior-view), or `0` to reproduce
+the text-only setting from earlier studies. The guest gets a transcript, so these
 timings exclude microphone processing. In `results.json`, `first_action_ms`
 is the host checkpoint before the first posted input and `elapsed_ms` is
 the host's final capture time. The guest reports `first_input_ms` and
@@ -654,3 +657,33 @@ all three planners (16 rows appended to [concurrency.jsonl](eval/replays/concurr
   warm** (414 ms cold), **$0.000059 total (~$0.00002/call)**. Use deterministic
   code whenever window metadata settles the branch; reserve Jev for ambiguous
   same-window visual outcomes where ~200 ms still beats a full planner replan.
+
+### Full QEMU VM verification with default unlimited image history and background compaction
+
+After flipping `DEFAULT_IMAGE_HISTORY = None` (`all`) and
+`ContinuousLoop(..., speculative_branching=True)` to be the defaults, all 11
+QEMU VM conversation workflows (29 live requests per planner, 87 requests total)
+were run end-to-end across Go Fast, Fireworks Standard, and Terra (87 sanitized
+rows appended to [omarchy-image-history.jsonl](eval/replays/omarchy-image-history.jsonl)).
+
+| Planner | Old `--image-history 2` (10 workflows, 27 reqs) | New default `--image-history all` (11 workflows, 29 reqs) | Delta |
+| --- | --- | --- | --- |
+| Go Fast | 22/27 pass · 2.57 s med · 42.2% cache · $0.03154 | **27/29 pass (29/29 goals)** · **2.04 s** med · **79.0% cache** · **$0.01670** | **+36.8 pts cache, -21% med time, -47% cost** |
+| Fireworks Standard | 25/27 pass · 3.62 s med · 53.2% cache · $0.01302 | **28/29 pass (29/29 goals)** · **3.47 s** med · **75.7% cache** · **$0.00965** | **+22.5 pts cache, -4% med time, -26% cost** |
+| Terra | 27/27 pass · 5.28 s med · 4.7% cache · $0.15937 | **29/29 pass (11/11 clean)** · **4.91 s** med · **78.0% cache** · **$0.07074** | **+73.3 pts cache, -7% med time, -56% cost** |
+
+- **87/87 real Omarchy desktop goals achieved (`goal: True`)** across all three
+  planners, with zero wrong-target regressions from unlimited image retention.
+- **Miss details:** On Go Fast and Fireworks Standard, `dialog` request 3
+  clicked Zenity's Cancel button and closed the dialog cleanly (`goal: True`),
+  which trips the grader rule expecting `press escape`. On Go Fast,
+  `redirect-memory` request 2 recalled `37 × 16 = 592` across the interruption
+  and typed `592` into Write (`goal: True`), but emitted `done` on the same tick
+  before the first `omawrite` repaint (`false_completion`). Terra passed all
+  11/11 workflows (29/29 requests) with zero wrong targets and zero false
+  completions.
+- **Scope note:** The QEMU guest proxy (`StreamingGuestPlanner`) relays
+  `stream_turn` lines over virtio-serial and does not implement `.branch()`, so
+  these VM runs verify unlimited image history and background compaction
+  end-to-end on real apps; speculative open branching is verified in offline
+  `ContinuousLoop` regressions and live `speculative-open` runs above.

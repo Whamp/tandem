@@ -235,7 +235,7 @@ class ContinuousLoop:
         max_ticks: int = DEFAULT_MAX_TICKS,
         require_addressed_when_cold: bool = True,
         confirm: Confirmation | None = None,
-        speculative_branching: bool = False,
+        speculative_branching: bool = True,
     ) -> None:
         self.planner = planner
         self.names = names

@@ -88,7 +88,8 @@ def test_voice_cloud_defaults_and_explicit_overrides(monkeypatch):
 
     for route, name in [("terra", "pi"), ("go", "go-fast"), ("fireworks", "standard")]:
         planner = selected(route)
-        assert planner.image_history == 2
+        assert planner.image_history is None
+        assert planner.supports_images
         assert planner.model == vision.ROUTES[name].removeprefix("openai/")
         assert planner.thinking == "low"
 

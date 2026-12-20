@@ -1079,7 +1079,6 @@ def test_continuous_loop_speculative_open_adopts_on_match_and_discards_on_popup(
             watcher=DelayedOpenWatcher(term_snap, write_snap),
             require_addressed_when_cold=False,
             confirm=allow_confirm,
-            speculative_branching=True,
             on_trace=lambda _id, rec: traces_hit.append(rec),
         )
         await loop_hit.submit_speech("Open Write and type Hello world", wait=True)
@@ -1108,7 +1107,6 @@ def test_continuous_loop_speculative_open_adopts_on_match_and_discards_on_popup(
             watcher=DelayedOpenWatcher(term_snap, popup_snap),
             require_addressed_when_cold=False,
             confirm=allow_confirm,
-            speculative_branching=True,
             on_trace=lambda _id, rec: traces_miss.append(rec),
         )
         await loop_miss.submit_speech("Open Write and type Hello world", wait=True)
@@ -1134,7 +1132,6 @@ def test_continuous_loop_speculative_open_adopts_on_match_and_discards_on_popup(
             watcher=DelayedOpenWatcher(term_snap, write_snap),
             require_addressed_when_cold=False,
             confirm=allow_confirm,
-            speculative_branching=True,
             on_trace=lambda _id, rec: traces_wait.append(rec),
         )
         await loop_wait.submit_speech("Open Write and inspect it", wait=True)

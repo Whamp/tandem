@@ -1643,6 +1643,7 @@ def test_durable_app_switch_keeps_worker_and_discards_old_commands(suffix: str) 
             live=True,
             drive=True,
             stop=KillSwitch(),
+            speculative_branching=False,
             on_trace=lambda _, record: traces.append(record),
         )
         with (

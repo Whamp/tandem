@@ -227,7 +227,7 @@ def test_fireworks_voice_uses_low_effort_without_live_input(monkeypatch, legacy)
             assert isinstance(session.loop_planner, voice.DurablePlanner)
             assert session.loop_planner.provider == "fireworks"
             assert session.loop_planner.thinking == "low"
-            assert session.loop_planner.image_history == 2
+            assert session.loop_planner.image_history is None
             assert session.loop_planner.supports_images
             assert session.loop_planner.model == "accounts/fireworks/models/deepseek-v4p1-flash-1214"
 

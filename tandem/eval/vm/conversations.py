@@ -132,7 +132,7 @@ async def run_request(
 
 
 async def run_workflow(
-    output: Path, workflow: Workflow, name: str, live: bool, *, record: bool = False, image_history: int = 0
+    output: Path, workflow: Workflow, name: str, live: bool, *, record: bool = False, image_history: int | None = 0
 ) -> None:
     """Boot once per workflow. The guest gets no credentials, expected states or reference commands."""
     output.mkdir()
@@ -232,8 +232,8 @@ def main() -> None:
     parser.add_argument("--planner", choices=MODELS, default="scripted")
     parser.add_argument(
         "--image-history",
-        default=str(DEFAULT_IMAGE_HISTORY),
-        help="Pi screenshot count including current ('all' keeps every image, 0 for text only)",
+        default="all" if DEFAULT_IMAGE_HISTORY is None else str(DEFAULT_IMAGE_HISTORY),
+        help="Pi screenshot count including current (default: all, 0 for text only)",
     )
     parser.add_argument("--task", choices=WORKFLOW_BY_NAME, action="append")
     parser.add_argument("--repeat", type=int, default=1)

@@ -702,7 +702,7 @@ def main() -> None:
     parser.add_argument(
         "--image-history",
         default="unset",
-        help="Maximum screenshots per Pi Durable request (default: 2, 'all' keeps every image, 0 disables images)",
+        help="Maximum screenshots per Pi Durable request (default: all, keeps every image; integer caps per request; 0 disables images)",
     )
     args = parser.parse_args()
     if args.image_history != "unset":
