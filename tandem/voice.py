@@ -154,6 +154,7 @@ class VoiceSession:
         service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast") or planner in FIREWORKS_BY_ID)
         # The continuous loop can use a local wake phrase. Legacy planning requires Jev.
         self.service = service if loop_planner is None or service.can_launch else None
+        self.jev_screen = False
         self.drive = False
         self.previous = ""
         self.queue_ms = 0
@@ -389,6 +390,7 @@ class VoiceSession:
             stop=self.stop,
             status=self.status,
             service=self.service,
+            jev_screen=self.jev_screen,
             t3_client=self.t3,
             observe=teacher.observe if teacher else None,
             on_trace=on_trace,
@@ -537,6 +539,7 @@ async def run_voice(args: argparse.Namespace) -> None:
         }[args.planner]
         session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status, loop_planner=loop_planner)
 
+        session.jev_screen = getattr(args, "jev_screen", False)
         task = asyncio.current_task()
         assert task
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
@@ -548,6 +551,8 @@ async def run_voice(args: argparse.Namespace) -> None:
                 if session.service is None
                 else "Speech text can go to Jev on OpenRouter. The legacy loop can also send images and controls to Jev. "
             )
+            if session.jev_screen:
+                disclosure += "Screen inspection can also send the focused window to Jev. "
             session.drive = consent.exists() or await ask_user(
                 "Allow Tandem to control the keyboard and mouse while listening until logout? "
                 f"{disclosure}The planner can receive requests, window titles, controls and focused window images. "
@@ -684,6 +689,11 @@ def main() -> None:
         "--go-fast",
         action=argparse.BooleanOptionalAction,
         help="Use OpenCode Go Flash Fast (default for continuous Go)",
+    )
+    parser.add_argument(
+        "--jev-screen",
+        action="store_true",
+        help="Allow planner-requested focused screenshots for batched Jev checks on OpenRouter",
     )
     parser.add_argument("--fireworks-tier", choices=FIREWORKS_MODELS, help="Fireworks service tier (default: standard)")
     parser.add_argument(

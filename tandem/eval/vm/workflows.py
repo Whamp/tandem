@@ -160,6 +160,24 @@ WORKFLOWS = (
         ),
     ),
     Workflow(
+        "redirect-memory",
+        (
+            Request(
+                "Hey Tandem, open Calculator and multiply 37 by 16.",
+                "interrupted",
+                "",
+                (CALCULATOR,),
+                "redirect",
+            ),
+            Request(
+                "Actually skip Calculator. Put only the answer to that multiplication in a new Write document. Don't save.",
+                "omawrite",
+                "592",
+                (WRITE, 'type "592"'),
+            ),
+        ),
+    ),
+    Workflow(
         "redirect",
         (
             Request(

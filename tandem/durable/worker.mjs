@@ -15,8 +15,7 @@ import {
   hook,
 } from "@earendil-works/pi-durable";
 
-const [provider, modelId, thinkingLevel, limit, instructions] =
-  process.argv.slice(2);
+const [provider, modelId, thinkingLevel, limit, instructions] = process.argv.slice(2);
 const emit = (event) => console.log(JSON.stringify(event));
 async function registryForModel() {
   if (provider === "openai") {
@@ -76,9 +75,7 @@ registry.install(
         beforeProviderRequest({ payload }) {
           images = (payload.messages ?? payload.input)
             .flatMap((m) => m.content ?? [])
-            .filter((c) =>
-              ["image_url", "input_image"].includes(c.type),
-            ).length;
+            .filter((c) => ["image_url", "input_image"].includes(c.type)).length;
           if (provider === "openai") return;
           return { payload: deepSeekRequest(payload, thinkingLevel) };
         },
@@ -89,7 +86,11 @@ registry.install(
 const models = await registryForModel();
 const harness = await Harness.open(
   new MemoryStorage(),
-  { models, registry, settings: { retry: { maxRetries: 0 } } },
+  {
+    models,
+    registry,
+    settings: { compaction: { enabled: true, backgroundTokens: 0 }, retry: { maxRetries: 0 } },
+  },
   ctx,
 );
 const root = await harness.root(ctx, {
@@ -100,9 +101,9 @@ const root = await harness.root(ctx, {
     tools: [],
   },
 });
-for await (const line of createInterface({ input: process.stdin })) {
-  const req = JSON.parse(line);
-  if (req.type !== "prompt") continue;
+const workerId = randomUUID();
+async function startTurn(req) {
+  emit({ type: "response", id: req.id, success: true, workerId });
   hasFrame = Boolean(req.images?.length);
   let sent = "";
   function stream(message) {
@@ -124,24 +125,64 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   const watch = await root.watch(ctx);
   watch.start((call) => {
-    if (call.kind === "value")
-      stream(call.value.docs["pi.live"]?.generation?.message);
+    if (call.kind === "value") stream(call.value.docs["pi.live"]?.generation?.message);
   });
   const content = [...(req.images ?? []), { type: "text", text: req.message }];
   const submission = await root.submit({ type: "input", content }, ctx);
-  const settled = await submission.wait(ctx);
-  await watch.stop();
-  if (settled.status !== "done") throw Error("Generation failed");
-  const answer = await root.commit(
-    (tx) => tx.entry(AssistantEntry, settled.answer),
-    ctx,
-  );
-  const msg = answer.model[0];
-  stream(msg);
-  emit({
-    type: "message_end",
-    message: { usage: msg.usage, images, stopReason: msg.stopReason },
-  });
+  return { submission, watch, stream, cancelled: false };
+}
+
+let previousUsage = {};
+async function accountForCompaction(answer) {
+  // The harness includes blocking summary generation in its cumulative usage.
+  const current = Object.values((await harness.usage(ctx)).models)[0] ?? {};
+  const extra = {};
+  for (const k of ["input", "output", "cacheRead", "cacheWrite", "reasoning"]) {
+    if (current[k] !== undefined)
+      extra[k] = current[k] - (previousUsage[k] ?? 0) - (answer?.[k] ?? 0);
+  }
+  previousUsage = current;
+  if (extra.input > 0 || extra.output > 0) emit({ type: "compaction_usage", usage: extra });
+}
+
+async function finishTurn(turn) {
+  const settled = await turn.submission.wait(ctx);
+  await turn.watch.stop();
+  if (settled.status !== "done" && !turn.cancelled) throw Error("Generation failed");
+  if (settled.status === "done") {
+    const answer = await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx);
+    const msg = answer.model[0];
+    if (!turn.cancelled) turn.stream(msg);
+    await accountForCompaction(msg.usage);
+    emit({
+      type: "message_end",
+      message: { usage: msg.usage, images, stopReason: msg.stopReason },
+    });
+  }
+  if (settled.status !== "done")
+    previousUsage = Object.values((await harness.usage(ctx)).models)[0] ?? {};
   emit({ type: "agent_settled" });
+}
+
+// Keep reading control messages during generation. Abort just the active
+// submission. The conversation and its compaction history belong to the listener.
+let active;
+for await (const line of createInterface({ input: process.stdin })) {
+  const req = JSON.parse(line);
+  if (req.type === "abort" && active) {
+    active.cancelled = true;
+    await root.abort(ctx);
+    await active.done;
+    active = undefined;
+  } else if (req.type === "prompt") {
+    await active?.done;
+    active = await startTurn(req);
+    active.done = finishTurn(active);
+  }
+}
+if (active) {
+  active.cancelled = true;
+  await root.abort(ctx);
+  await active.done;
 }
 await harness.close(ctx);

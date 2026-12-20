@@ -198,18 +198,27 @@ def score_request(events: list[dict], request: Request, previous: str, name: str
     )
 
 
-def score_workflow(folder: Path, workflow: Workflow, name: str, live: bool) -> dict:
+def score_workflow(folder: Path, workflow: Workflow, name: str, live: bool, *, require_worker: bool = False) -> dict:
     """Rescore every request from the original evidence. Never consult saved verdicts."""
     state = json.loads((folder / "start.json").read_text())
     previous = "zenity" if workflow.dialog else "tandem-one"
     with Image.open(folder / "start.png") as image:
         valid_start = read_screen(image, state) == Screen(previous)
     requests = []
+    workers = set()
     for i, request in enumerate(workflow.requests, 1):
         events = read_events(folder / f"{i:02}")
         grade = score_request(events, request, previous, name, live)
         if i > 1 and events[-1]["trace"].get("warm") is not True:
             grade.update(passed=False, reason=", ".join(filter(None, (grade["reason"], "cold follow-up"))))
+        if require_worker:
+            # The host records the worker identity even if a guest marks every request warm.
+            ids = [e["reply"]["metrics"].get("worker_id") for e in events if e["event"] == "close"]
+            workers.update(ids)
+            if not ids or not all(ids) or len(workers) != 1:
+                grade.update(
+                    passed=False, reason=", ".join(filter(None, (grade["reason"], "missing or changed planner worker")))
+                )
         requests.append(grade)
         if live:
             previous = request.screen

@@ -154,8 +154,8 @@ class PiRpcPlanner:
         cwd: str | None = None,
         transport_factory: Callable[[list[str], str | None], RpcTransport] | None = None,
         turn_timeout_s: float = 45.0,
-        max_thread_turns: int = DEFAULT_MAX_TURNS,
-        max_thread_tokens: int = DEFAULT_MAX_TOKENS,
+        max_thread_turns: int | None = DEFAULT_MAX_TURNS,
+        max_thread_tokens: int | None = DEFAULT_MAX_TOKENS,
     ) -> None:
         self.model = model
         self.thinking = thinking
@@ -169,6 +169,7 @@ class PiRpcPlanner:
 
         self._transport: RpcTransport | None = None
         self._system_prompt: str = ""
+        self._reset = False
         self._turns: int = 0
         self._last_input_tokens: int = 0
         self._last_image_jpeg: bytes | None = None
@@ -178,11 +179,13 @@ class PiRpcPlanner:
 
     @property
     def has_thread(self) -> bool:
+        return self._transport is not None and self._turns > 0 and not self._rotate()
+
+    def _rotate(self) -> bool:
         return (
-            self._transport is not None
-            and self._turns > 0
-            and self._turns < self.max_thread_turns
-            and self._last_input_tokens < self.max_thread_tokens
+            self._reset
+            or (self.max_thread_turns is not None and self._turns >= self.max_thread_turns)
+            or (self.max_thread_tokens is not None and self._last_input_tokens >= self.max_thread_tokens)
         )
 
     def _argv(self, system_prompt: str) -> list[str]:
@@ -225,16 +228,11 @@ class PiRpcPlanner:
 
     def reset(self) -> None:
         """Mark the current session for rotation on the next turn."""
-        self._turns = self.max_thread_turns
+        self._reset = True
         self._last_image_jpeg = None
 
     async def _ensure_transport(self, system_prompt: str) -> tuple[RpcTransport, bool]:
-        needs_new = (
-            self._transport is None
-            or self._system_prompt != system_prompt
-            or self._turns >= self.max_thread_turns
-            or self._last_input_tokens >= self.max_thread_tokens
-        )
+        needs_new = self._transport is None or self._system_prompt != system_prompt or self._rotate()
         if not needs_new and self._transport is not None:
             return self._transport, False
 
@@ -246,6 +244,7 @@ class PiRpcPlanner:
         )
         await transport.start()
         self._transport = transport
+        self._reset = False
         self._system_prompt = system_prompt
         self._turns = 0
         self._last_input_tokens = 0
@@ -322,6 +321,7 @@ class PiRpcPlanner:
                     if not record.get("success", False):
                         err = str(record.get("error") or "pi rejected prompt")
                         raise ProviderError(f"pi prompt failed: {err[:200]}")
+                    metrics.worker_id = record.get("workerId")
                     disp = (record.get("data") or {}).get("disposition")
                     if disp == "handled":
                         finished = True
@@ -346,6 +346,15 @@ class PiRpcPlanner:
                                 yield cleaned
                     continue
 
+                if rec_type == "compaction_usage":
+                    extra = record["usage"]
+                    metrics.compaction = dict(
+                        input_tokens=extra["input"] + extra["cacheRead"] + extra["cacheWrite"],
+                        cached_tokens=extra["cacheRead"],
+                        output_tokens=extra["output"],
+                        reasoning_tokens=extra.get("reasoning"),
+                    )
+                    continue
                 if rec_type == "message_end":
                     msg = record.get("message") or {}
                     usage = msg.get("usage") or {}

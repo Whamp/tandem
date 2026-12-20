@@ -201,7 +201,7 @@ def evaluate(output: Path, *, replay: bool) -> list[dict]:
                         folder, workflow, name, live, record=info["record"], image_history=info.get("image_history", 0)
                     )
                 )
-            row = score_workflow(folder, workflow, name, live)
+            row = score_workflow(folder, workflow, name, live, require_worker=info.get("require_worker", False))
             results.append(dict(trial=trial, task=key, **row))
             print(folder.name, "PASS" if row["passed"] else "FAIL", row["reason"], flush=True)
             if not replay:
@@ -259,6 +259,7 @@ def main() -> None:
                 output,
                 args.live,
                 conversations=True,
+                require_worker=args.planner != "scripted",
                 record=args.record,
                 planner=args.planner,
                 model=MODELS[args.planner],

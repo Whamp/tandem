@@ -37,7 +37,14 @@ def task_usage(record: dict) -> dict:
     if planner is None:
         planner = [event for event in record.get("events", []) if event.get("kind") == "turn_done"]
     decisions = record.get("decision_calls", [])
-    return {"planner": totals(planner), "decisions": totals(decisions), "total": totals([*planner, *decisions])}
+    planner = [*planner, *(t["compaction"] for t in planner if t.get("compaction"))]
+    helpers = record.get("helpers", [])
+    return {
+        "planner": totals(planner),
+        "decisions": totals(decisions),
+        "helpers": totals(helpers),
+        "total": totals([*planner, *decisions, *helpers]),
+    }
 
 
 def report(records: Iterable[dict]) -> None:

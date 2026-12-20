@@ -18,7 +18,7 @@ class DurablePlanner(PiRpcPlanner):
             raise ValueError("Unsupported provider")
         if provider != "openai" and thinking not in ("low", "medium", "high", "max"):
             raise ValueError("DeepSeek requires low reasoning or higher")
-        super().__init__(model=model, thinking=thinking, cwd=cwd)
+        super().__init__(model=model, thinking=thinking, cwd=cwd, max_thread_turns=None, max_thread_tokens=None)
         self.provider = provider
         self.name = f"pi-durable:{provider}/{model}"
         self.image_history = image_history
@@ -36,5 +36,8 @@ class DurablePlanner(PiRpcPlanner):
         async for _ in stream:
             pass
 
-    async def interrupt(self):
-        await self.close()
+    def assistant(self) -> "DurablePlanner":
+        """Isolated analysis on the same provider, without desktop authority."""
+        return DurablePlanner(
+            self.provider, self.model, cwd=self.cwd, thinking=self.thinking, image_history=int(self.supports_images)
+        )

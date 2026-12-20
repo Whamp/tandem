@@ -38,6 +38,8 @@ class TurnMetrics:
     sent_image: bool = False
     thread_turns: int = 0
     thread_rotated: bool = False
+    worker_id: str | None = None
+    compaction: dict | None = None
 
 
 class LoopPlanner(Protocol):
