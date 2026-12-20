@@ -312,7 +312,8 @@ class ContinuousLoop:
         if self._jev_screen:
             self._system_prompt += (
                 "\ninspect runs a Jev batch on the current image for dialog, focus and completion probabilities. "
-                "Use with independent reads or consult for ambiguous screens. Advisory only. Stop for receipts."
+                "Write inspect alone on its line, with no arguments. For parallel visual review emit these two lines, "
+                'then stop for advisory receipts:\ninspect\nconsult "Check the selected region independently."'
             )
 
     def _current_window_address(self) -> str:

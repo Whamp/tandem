@@ -308,3 +308,16 @@ def test_task_cost_includes_compaction_subagent_and_decision_once():
     assert usage["cost"]["base_usd"] == 0.0047
     request["decision_calls"] = [{}]
     assert task_usage(request)["cost"] == dict(base_usd=None, known_usd=0.0045, unknown_calls=1)
+
+
+def test_helper_eval_rejects_unrelated_peak_failed_or_late_consult():
+    from tandem.eval.coordination import overlap_ms
+
+    def span(provider, start=10, end=100, ok=True):
+        return dict(source=provider, start_ms=start, end_ms=end, ok=ok)
+
+    reads = [span("calendar"), span("email", 20, 110), span("help:calendar")]
+    assert overlap_ms([{"reads": reads}, {"reads": [span("helper:1")]}], helper=True) == 0
+    assert overlap_ms([{"reads": reads + [span("helper:1", ok=False)]}], helper=True) == 0
+    assert overlap_ms([{"reads": reads + [span("helper:1", 100, 180)]}], helper=True) == 0
+    assert overlap_ms([{"reads": reads + [span("helper:1", 40, 180)]}], helper=True) == 60

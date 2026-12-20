@@ -62,7 +62,9 @@ class ReadBatch:
             self.running += 1
             self.peak = max(self.running, self.peak)
             try:
-                return await work()
+                result = await work()
+                span["ok"] = result.ok
+                return result
             finally:
                 span["end_ms"] = self.elapsed()
                 self.running -= 1

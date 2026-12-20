@@ -49,6 +49,20 @@ class FixtureApp:
         return self.value
 
 
+def overlap_ms(ticks, *, helper):
+    """Require successful work on the same turn with an actual shared interval."""
+    best = 0
+    for tick in ticks:
+        spans = {span["source"]: span for span in tick["reads"] if span.get("ok")}
+        if not {"calendar", "email"} <= spans.keys():
+            continue
+        reads = [spans["calendar"], spans["email"]]
+        groups = [reads + [span] for name, span in spans.items() if name.startswith("helper:")] if helper else [reads]
+        for group in groups:
+            best = max(best, min(s["end_ms"] for s in group) - max(s["start_ms"] for s in group))
+    return best
+
+
 async def run(planner, route, *, helper=False, long=False):
     calendar = FixtureApp(CalendarProvider, "calendar today", {"Creative review": "14:30", "Crit": "09:15"})
     email = FixtureApp(
@@ -125,15 +139,16 @@ async def run(planner, route, *, helper=False, long=False):
         and (not helper or ("646" in first and bool(helpers)))
     )
     one_worker = len(workers) == 1 and None not in workers
-    independent = any(t["parallel_peak"] >= 2 + int(helper) for t in ticks)
+    shared = overlap_ms(traces[0]["ticks"], helper=helper)
     return dict(
         route=route,
         revisions=len(revisions),
         helper=helper,
-        passed=correct and one_worker and overlap > 0 and independent,
+        passed=correct and one_worker and overlap > 0 and shared > 0,
         correct=correct,
         one_worker=one_worker,
         overlap_ms=overlap,
+        shared_ms=shared,
         peak=max((t["parallel_peak"] for t in ticks), default=0),
         request_ms=[t["total_after_detection_ms"] for t in traces],
         calls=len(ticks),
