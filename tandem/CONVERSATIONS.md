@@ -287,3 +287,60 @@ prove that a file was never written, or measure how reliably a microphone
 would recognize these requests. Repeated trials on the same prompts
 measure these workflows on this setup. Other applications, users and
 layouts need separate tests.
+
+## One screenshot versus two on December 19, 2026
+
+The [request summaries](eval/replays/omarchy-image-history.jsonl) cover one
+pass through all ten conversations per setting at `c65fd2f`. The runs
+overlapped on the same host. Each planner used Pi Durable and low reasoning.
+Inputs and completion times are medians in seconds for verified completions.
+The pass count includes one planned interruption per setting. The 90th
+percentile uses the nearest rank. The timings exclude VM boot and speech.
+
+| Planner | Images allowed | Clean conversations | Requests passed | First input | Completion | P90 completion | API USD recorded | Calls priced |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Go Fast | 1 | 7/10 | 24/27 | 0.83 | 2.12 | 4.24 | 0.02189 | 71/75 |
+| Go Fast | 2 | 6/10 | 22/27 | 0.82 | 2.57 | 4.46 | 0.03154 | 65/71 |
+| Fireworks Standard | 1 | 7/10 | 24/27 | 1.21 | 3.38 | 6.59 | 0.01133 | 70/74 |
+| Fireworks Standard | 2 | 8/10 | 25/27 | 1.17 | 3.62 | 5.48 | 0.01302 | 64/66 |
+| Terra | 1 | 8/10 | 25/27 | 2.09 | 5.15 | 9.50 | 0.13177 | 60/66 |
+| Terra | 2 | 10/10 | 27/27 | 1.96 | 5.28 | 11.48 | 0.15937 | 60/68 |
+
+The [rate snapshot](eval/vision_cost.py) prices reported usage across all
+attempts, including failed tasks. These figures omit 30 of 420 calls with
+incomplete provider counts. They are lower bounds at those rates. Billing
+depends on subscriptions and discounts. The original screen-change clock
+could count a delayed accessibility update, so these summaries omit that
+field. First input and completion use separate timestamps.
+
+All three planners transferred 448 from Calculator to Write with two
+images. With one image, both DeepSeek routes switched back and forth until
+the turn limit. Terra asked for the answer. The app switch ended the first
+planner session. The earlier Calculator image supplied the missing value
+when the planner restarted. Go Fast requested that view again after typing.
+It also requested recall in two unsuccessful requests. No other planner
+explicitly requested recall in this pass. Automatic history and explicit
+recall changed together, so this comparison cannot isolate their effects.
+
+The original grader required Escape to close the project dialog. It marked
+a click on Cancel as a wrong target even when the dialog closed. These scores
+retain that rule. A single pass cannot establish a reliable model ranking.
+
+### Check after the timing fixes
+
+At `e5389d7` we repeated the handoff, popup and redirect workflows with
+two images. The [21 request summaries](eval/replays/omarchy-recovery-check.jsonl)
+include the corrected first screen change. This clock uses frames whose
+capture started after dispatch. A repaint alone cannot prove success.
+
+| Planner | Passed | First input | Changed frame | Completion | Requests timed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Go Fast | 5/7 | 0.93 s | 1.75 s | 3.54 s | 4 |
+| Fireworks Standard | 5/7 | 1.15 s | 1.95 s | 4.29 s | 4 |
+| Terra | 7/7 | 2.84 s | 3.46 s | 6.88 s | 6 |
+
+The medians include successful completions only. All three handled the
+handoff and the planned interruption. Both DeepSeek routes sent extra
+window switches after reaching the right terminal. Go Fast left a second
+blocked action in the popup trace. Standard tried Return after the popup
+closed, which the confirmation fixture denied.
