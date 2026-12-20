@@ -3,6 +3,8 @@
 from collections.abc import Iterable
 from typing import Any
 
+from tandem.eval.vision_cost import estimate
+
 
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "cached_tokens", "reasoning_tokens")
 
@@ -39,7 +41,17 @@ def task_usage(record: dict) -> dict:
     decisions = record.get("decision_calls", [])
     planner = [*planner, *(t["compaction"] for t in planner if t.get("compaction"))]
     helpers = record.get("helpers", [])
+    route = record.get("rate_route")
+    costs = [estimate(route, c) for c in [*planner, *helpers]]
+    costs.extend(c.get("reported_usd") for c in decisions)
+    partial = sum(x for x in costs if isinstance(x, (float, int)))
+    missing = sum(not isinstance(x, (float, int)) for x in costs)
     return {
+        "cost": {
+            "base_usd": None if missing else round(partial, 9),
+            "known_usd": round(partial, 9),
+            "unknown_calls": missing,
+        },
         "planner": totals(planner),
         "decisions": totals(decisions),
         "helpers": totals(helpers),

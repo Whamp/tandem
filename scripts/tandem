@@ -24,7 +24,7 @@ on) shift ;;
     echo "tandem usage [voice-*.jsonl] (reads stdin by default)"
     echo "tandem flag [note]"
     echo "tandem teach [topic|--discard]"
-    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|fireworks|terra|pi] [--pi-model MODEL] [--vision] [--image-history N] [--no-go-fast] [--fireworks-tier standard|ultrafast|flex] [--terra-transport pi|codex]"
+    echo "Usage: tandem {toggle|on|off|status} [--live] [--ask-drive] [--planner local|go|fireworks|terra|pi] [--pi-model MODEL] [--vision] [--image-history N] [--jev-screen] [--no-go-fast] [--fireworks-tier standard|ultrafast|flex] [--terra-transport pi|codex]"
     exit 2
     ;;
 esac

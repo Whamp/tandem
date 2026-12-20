@@ -19,6 +19,7 @@ class HelperPlanner(ScriptedLoopPlanner):
 
 def make_loop(planner, *, live=True, providers=None, **kwargs):
     watcher = Mock()
+    watcher.stop = AsyncMock()
     watcher.latest.return_value = None
     watcher.refresh_now = AsyncMock(return_value=None)
     traces = []
@@ -79,6 +80,7 @@ def test_redirect_after_worker_loss_restores_unfinished_request_and_previous_res
 def provider(name, execute):
     app = Mock(aliases=(), summary=name, help_text=name, execute=execute)
     app.name = name
+    app.close = AsyncMock()
     app.available.return_value = True
     return app
 
@@ -241,3 +243,68 @@ def test_speculation_cannot_write_or_bypass_dry_run():
         planner.assistant.assert_not_called()
 
     asyncio.run(run())
+
+
+def test_denied_prefetch_prevents_same_chunk_launch(monkeypatch):
+    async def run():
+        execute = AsyncMock()
+        planner = ScriptedLoopPlanner([['prefetch "calendar today"', 'open "Write"']])
+        loop, traces = make_loop(planner, providers=[provider("calendar", execute)])
+        use_screen(loop)
+        gate = Mock()
+        gate.assess = AsyncMock()
+        gate.finalize = AsyncMock(return_value=Mock(action="deny", reason="blocked"))
+        monkeypatch.setattr(loop, "_build_gate", lambda: gate)
+        await loop.submit_speech("Hey Tandem, check my calendar while opening Write", wait=True)
+        assert traces[0]["outcome"] == "denied"
+        assert [s["line"] for s in traces[0]["steps"]] == ['native "calendar today"']
+        execute.assert_not_awaited()
+        gate.assess.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_batch_only_reads_existing_browser_handles():
+    from tandem.planner_work import read_provider
+
+    assert read_provider('native "browser read B1"') == "browser"
+    assert read_provider('native "web read https://example.org"') is None
+    assert read_provider('native "browser open https://example.org"') is None
+
+
+def test_speech_stops_read_even_without_final_transcript():
+    async def run():
+        reading = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def fetch(*args):
+            reading.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        planner = ScriptedLoopPlanner([['native "calendar today"']])
+        loop, traces = make_loop(planner, providers=[provider("calendar", fetch)])
+        await loop.submit_speech("Hey Tandem, read today's calendar")
+        await asyncio.wait_for(reading.wait(), 1)
+        await loop.on_speech_onset()
+        await asyncio.wait_for(cancelled.wait(), 1)
+        await loop.stop_all()
+        assert traces[0]["outcome"] == "interrupted"
+
+    asyncio.run(run())
+
+
+def test_task_cost_includes_compaction_subagent_and_decision_once():
+    from tandem.usage import task_usage
+
+    call = {"input_tokens": 1000, "cached_tokens": 0, "output_tokens": 100}
+    request = dict(
+        rate_route="pi", ticks=[dict(call, compaction=call)], helpers=[call], decision_calls=[dict(reported_usd=0.0002)]
+    )
+    usage = task_usage(request)
+    assert usage["total"]["calls"] == 4
+    assert usage["cost"]["base_usd"] == 0.0047
+    request["decision_calls"] = [{}]
+    assert task_usage(request)["cost"] == dict(base_usd=None, known_usd=0.0045, unknown_calls=1)

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import Any
@@ -37,6 +38,8 @@ def read_provider(line: str) -> str | None:
     if parts[0] == "help":
         return "help:" + parts[1]
     name = _ALIASES.get(parts[0], parts[0])
+    if name == "browser" and parts[1] == "read" and (len(parts) != 3 or not re.fullmatch("B[0-9]+", parts[2])):
+        return None
     return name if parts[1] in _READS.get(name, ()) else None
 
 
@@ -70,9 +73,12 @@ class ReadBatch:
     def elapsed(self):
         return round((perf_counter() - self.started) * 1000)
 
-    async def close(self):
+    def cancel(self):
         for task in self.tasks.values():
             task.cancel()
+
+    async def close(self):
+        self.cancel()
         if self.tasks:
             await asyncio.gather(*self.tasks.values(), return_exceptions=True)
 

@@ -4,6 +4,7 @@ import shutil
 from collections.abc import AsyncGenerator
 from pathlib import Path
 from tandem.pi_planner import PiRpcPlanner
+from tandem.fireworks import FIREWORKS_MODELS
 from freefall.providers.base import ProviderError
 
 DEFAULT_IMAGE_HISTORY = 2
@@ -20,6 +21,12 @@ class DurablePlanner(PiRpcPlanner):
             raise ValueError("DeepSeek requires low reasoning or higher")
         super().__init__(model=model, thinking=thinking, cwd=cwd, max_thread_turns=None, max_thread_tokens=None)
         self.provider = provider
+        self.rate_route = {
+            ("openai", "gpt-6.1-terra"): "pi",
+            ("go", "deepseek-v4.1-flash"): "go",
+            ("go", "deepseek-v4.1-flash-fast"): "go-fast",
+            **{("fireworks", model_id): route for route, model_id in FIREWORKS_MODELS.items()},
+        }.get((provider, model))
         self.name = f"pi-durable:{provider}/{model}"
         self.image_history = image_history
         self.supports_images = image_history > 0

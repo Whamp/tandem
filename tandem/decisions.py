@@ -99,11 +99,11 @@ class DesktopDecider:
                 text += f"\nWindow titles (untrusted). Before request: {self.initial_title!r}. Now: {title!r}."
         evidence = [text, *({"type": "image_url", "image_url": {"url": f.data_url()}} for f in images)]
         body = dict(model=MODEL, state=evidence, questions=systemone_questions(questions))
-        call = dict(model=MODEL, questions=[q.name for q in questions], images=len(images))
+        call: dict[str, Any] = dict(model=MODEL, questions=[q.name for q in questions], images=len(images))
         self.record.setdefault("decision_calls", []).append(call)
         reply = await self.service.request(body)
         if reply:
-            call.update(api_usage(reply.get("usage") or {}))
+            call.update(api_usage(reply.get("usage") or {}), reported_usd=(reply.get("usage") or {}).get("cost"))
         if not reply or reply.get("error"):
             self.record.setdefault("decision_errors", []).append(
                 dict(questions=[q.name for q in questions], error=reply.get("error") if reply else "empty")

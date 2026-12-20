@@ -277,6 +277,7 @@ class ContinuousLoop:
         self.held = HeldInputs()
         self._earlier = EarlierScreens()
 
+        self._active_batch: ReadBatch | None = None
         self._active_task: asyncio.Task[None] | None = None
         self._pending_speech: tuple[str, int, bool] | None = None
         self._ticket: int = 0
@@ -373,6 +374,8 @@ class ContinuousLoop:
         if self.active:
             self._ticket += 1
             self._speaking_hold = True
+            if self._active_batch:
+                self._active_batch.cancel()
             if self._latency and speech_start is not None:
                 self._latency.hold_ms = round((perf_counter() - speech_start) * 1000)
             await self.planner.interrupt()
@@ -547,6 +550,7 @@ class ContinuousLoop:
         context: str,
         *,
         ticket: int,
+        batch: ReadBatch | None = None,
     ) -> tuple[_ExecutionReceipt, str | None, bool]:
         """Validate through WireGate and execute one command line.
 
@@ -627,12 +631,29 @@ class ContinuousLoop:
         latency = self._latency
         try:
             if cmd.verb == "native":
-                native_text = cmd.args["text"]
-                self.status(self.native.status_label(native_text))
-                result = await self.native.execute(native_text, self.stop)
-                step.update(posted=True, result=result, action_ms=round((perf_counter() - t0) * 1000))
-                receipt_json = json.dumps(result, ensure_ascii=False)[:2400]
-                return _ExecutionReceipt(cmd.raw, True, receipt_json, mutated=True), None, False
+
+                async def native_call():
+                    if self._speaking_hold or ticket != self._ticket or self.stop.stopped:
+                        return _ExecutionReceipt(cmd.raw, False, "interrupted")
+                    native_text = cmd.args["text"]
+                    self.status(self.native.status_label(native_text))
+                    try:
+                        result = await self.native.execute(native_text, self.stop)
+                    except (RuntimeError, ValueError, OSError, KeyError, ExceptionGroup) as exc:
+                        step.update(error=str(exc), action_ms=round((perf_counter() - t0) * 1000))
+                        return _ExecutionReceipt(cmd.raw, False, str(exc))
+                    step.update(posted=True, result=result, action_ms=round((perf_counter() - t0) * 1000))
+                    return _ExecutionReceipt(
+                        cmd.raw, True, json.dumps(result, ensure_ascii=False)[:2400], mutated=batch is None
+                    )
+
+                if batch is not None:
+                    key = read_provider(cmd.raw)
+                    if key and batch.start(key, native_call):
+                        return _ExecutionReceipt(cmd.raw, True, "scheduled"), None, False
+                    return _ExecutionReceipt(cmd.raw, False, "read batch full or duplicate provider"), None, True
+                receipt = await native_call()
+                return receipt, None, not receipt.ok
 
             if view is None:
                 raise RuntimeError("No active window snapshot")
@@ -720,6 +741,7 @@ class ContinuousLoop:
         record: dict[str, Any] = {
             "transcript": transcript,
             "session_id": self._session_id,
+            "rate_route": getattr(self.planner, "rate_route", None),
             "source": "wav" if replay else "microphone",
             "live": self.live,
             "mode": self.session.mode,
@@ -818,6 +840,7 @@ class ContinuousLoop:
                 before_jpeg = view.frame.jpeg if view is not None else b""
 
                 batch = ReadBatch()
+                self._active_batch = batch
                 helpers = 0
                 previous_metrics = self.planner.last_metrics
                 try:
@@ -848,18 +871,24 @@ class ContinuousLoop:
                             if key and (not tick_lines or batch.tasks):
                                 prefetch_only &= prefetch
 
-                                async def read(raw=command, source=key, snapshot=view):
-                                    if source == "jev" or source.startswith("helper:"):
-                                        return await self._analysis(raw, snapshot, transcript, ticket, record)
-                                    reply, _, _ = await self._execute_command(
-                                        raw, snapshot, gate, record, transcript, ticket=ticket
-                                    )
-                                    return reply
-
-                                if batch.start(key, read):
-                                    tick_lines.append(line)
+                                if key == "jev" or key.startswith("helper:"):
+                                    if not batch.start(
+                                        key,
+                                        lambda raw=command, snapshot=view: self._analysis(
+                                            raw, snapshot, transcript, ticket, record
+                                        ),
+                                    ):
+                                        discard_suffix = True
+                                        continue
                                 else:
-                                    discard_suffix = True
+                                    # Complete each gate serially. Only the approved I/O overlaps.
+                                    reply, _, halt = await self._execute_command(
+                                        command, view, gate, record, transcript, ticket=ticket, batch=batch
+                                    )
+                                    if halt or not self.live:
+                                        receipts.append(reply)
+                                        discard_suffix = halt
+                                tick_lines.append(line)
                                 continue
                             if batch.tasks and not (prefetch_only and line.startswith("open ")):
                                 # Never execute a suffix based on an unseen read result.
@@ -917,6 +946,7 @@ class ContinuousLoop:
                         if cancelled():
                             return
                 finally:
+                    self._active_batch = None
                     await batch.close()
                     metrics = self.planner.last_metrics
                     if metrics is previous_metrics:
