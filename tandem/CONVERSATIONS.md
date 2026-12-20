@@ -344,3 +344,29 @@ handoff and the planned interruption. Both DeepSeek routes sent extra
 window switches after reaching the right terminal. Go Fast left a second
 blocked action in the popup trace. Standard tried Return after the popup
 closed, which the confirmation fixture denied.
+
+### Preserving the planner session across app switches
+
+At `c5fff28`, [27 live requests](eval/replays/omarchy-focus.jsonl) checked
+the handoff with one and two screenshots, plus redirect and popup recovery
+with one. Each combination ran once. All three routes used low reasoning.
+
+The first request asks for 32 × 14 in Calculator. The second asks to
+put “just that answer” in a new unsaved Write document. With one image,
+the earlier run failed this second request on all three routes. After
+the fix, all six handoffs passed. In each one the same Pi worker completed
+turns 1–3 in Calculator and 4–6 across the switch to Write. The host
+checked the screen after the model reported success. The table shows
+elapsed seconds for the second request alone.
+
+| Planner | Current image only | Up to two images |
+| --- | ---: | ---: |
+| Go Fast | 3.05 | 3.57 |
+| Fireworks Standard | 3.96 | 4.41 |
+| Terra | 5.03 | 5.56 |
+
+All three redirect conversations passed. The unchanged grader passed
+26 of 27 requests. In the Go Fast popup case, the first line read
+`Summit` in both captures. The check for extra text below the first
+line rejected the I-beam pointer. The recorded failure is retained.
+These times exclude microphone processing and the runs overlapped.

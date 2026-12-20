@@ -92,10 +92,15 @@ rendering. Local navigation shortcuts run outside this loop.
 The loop takes a fresh look when a request arrives. It keeps the starting
 window address while that window is still open in the same conversation.
 After an app switch, a focus shortcut such as Ctrl+L or an invalid command,
-it discards the rest of the reply and plans again. A line that types a path
-can depend on the previous line putting focus in the address field. After
-typing, the loop samples the field until two frames agree or three short
-checks have elapsed.
+Tandem stops executing lines from that reply. Pi Durable finishes the
+turn in the same worker so the next decision has the conversation and
+the execution receipts. Only the commands in the receipts ran. The
+planner gets a fresh view before acting in the new window. This works
+with one screenshot and does not require screenshot recall.
+
+A user interruption still stops the worker. Normal turn and token limits
+still rotate sessions. After typing, the loop samples the field until
+two frames agree or three short checks have elapsed.
 
 The [desktop reader](desktop_text.py) reports the Omarchy menu above the
 focused application, including the open menu and highlighted row. Accessible
