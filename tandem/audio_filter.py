@@ -106,22 +106,24 @@ class AdaptiveVoiceGate:
         alpha = self.alpha_down if clamped < self.noise_floor else self.alpha_up
         self.noise_floor = (1.0 - alpha) * self.noise_floor + alpha * clamped
 
-    def evaluate(self, vad_prob: float, rms: float, *, active: bool) -> bool:
+    def evaluate(self, vad_prob: float, rms: float, *, active: bool, rms_boost: float = 1.0) -> bool:
         """Return True if this frame should count as speech given current VAD and live noise floor."""
         if vad_prob < 0.30:
-            self._update_floor(rms)
-            return False
-
-        floor = max(self.noise_floor or MIN_FLOOR_RMS, MIN_FLOOR_RMS)
-        if active:
-            if vad_prob >= self.high_confidence_prob:
-                return True
-            if vad_prob >= self.hold_prob and rms >= floor * self.hold_ratio:
-                return True
-            if vad_prob < self.hold_prob:
+            if rms_boost <= 1.0:
                 self._update_floor(rms)
             return False
 
-        if vad_prob >= self.high_confidence_prob and rms >= floor * 1.15:
+        floor = max(self.noise_floor or MIN_FLOOR_RMS, MIN_FLOOR_RMS)
+        boost = max(1.0, rms_boost)
+        if active:
+            if vad_prob >= self.high_confidence_prob and (boost <= 1.0 or rms >= floor * boost):
+                return True
+            if vad_prob >= self.hold_prob and rms >= floor * self.hold_ratio * boost:
+                return True
+            if vad_prob < self.hold_prob and boost <= 1.0:
+                self._update_floor(rms)
+            return False
+
+        if vad_prob >= self.high_confidence_prob and rms >= floor * 1.15 * boost:
             return True
-        return vad_prob >= self.onset_prob and rms >= floor * self.onset_ratio
+        return vad_prob >= self.onset_prob and rms >= floor * self.onset_ratio * boost

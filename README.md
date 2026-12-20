@@ -17,8 +17,8 @@ each time Tandem says it is done.
    - [tandem/capture_daemon/](tandem/capture_daemon/): persistent Rust `wlr-screencopy` JPEG capture daemon for Wayland.
    - [tandem/hyprland.py](tandem/hyprland.py): direct Hyprland UNIX socket IPC for low-latency window and workspace queries and actions.
 
-2. **Low-latency local voice front-end**
-   - [tandem/speech.py](tandem/speech.py), [tandem/audio_filter.py](tandem/audio_filter.py), [tandem/calibrate.py](tandem/calibrate.py), [tandem/voice.py](tandem/voice.py), and [tandem/VoiceStatus.qml](tandem/VoiceStatus.qml): PipeWire audio capture, 150 Hz high-pass filter, adaptive noise-floor gate, Silero VAD, GPU buffered streaming Parakeet STT, mid-utterance stop detection, guided ambient/voice calibration, and a Quickshell status overlay.
+2. **Low-latency local voice front-end and spoken replies**
+   - [tandem/speech.py](tandem/speech.py), [tandem/audio_filter.py](tandem/audio_filter.py), [tandem/calibrate.py](tandem/calibrate.py), [tandem/voice.py](tandem/voice.py), [tandem/speakable.py](tandem/speakable.py), [tandem/tts.py](tandem/tts.py), and [tandem/VoiceStatus.qml](tandem/VoiceStatus.qml): PipeWire audio capture, high-pass filter, adaptive noise-floor gate, Silero VAD, GPU Parakeet STT, mid-utterance stop detection, sentence-pipelined local Kokoro TTS with instant barge-in and self-echo protection, guided calibration, and a Quickshell status overlay.
 
 3. **Persistent, prompt-cached line-streaming planners**
    - [tandem/stream_planner.py](tandem/stream_planner.py), [tandem/pi_planner.py](tandem/pi_planner.py), and [tandem/decisions.py](tandem/decisions.py): persistent Codex `app-server`, `pi --mode rpc`, and OpenAI-compatible/DeepSeek planners that stream command lines token-by-token so each line executes as soon as its newline arrives.
@@ -30,13 +30,12 @@ each time Tandem says it is done.
 5. **Reproducible offline and live evaluation harness**
    - [tandem/eval/](tandem/eval/): replay fixtures, control-selection studies, hosted decision-model comparisons, action-effect verification, workflow checks, and trace reporting.
 
-## Safety Guarantees
+## Execution & Control Model
 
 - **Dry run is the default:** live input requires passing `--live` explicitly.
-- **Single safety boundary:** every action—including native app commands—goes through the `SafetyGate`, confirmation prompts, executor, and `KillSwitch`.
-- **Fail-closed native permissions:** read-only discovery and local media controls can run directly, state-changing or outbound actions require confirmation, and unknown verbs are denied.
-- **Picker confidence never bypasses safety:** high selection confidence only means "this is the control named," never "this action is safe."
-- **Sensitive screen protection:** password fields withhold screenshots from planners and skip password control labels.
+- **Direct live drive:** `--live` enters Drive mode directly with modal confirmation dialogs off so voice workflows stay fluid. Pass `--confirm` to opt into per-action confirmation prompts, `--background` for background-only controls, or `--ask-drive` for the interactive Drive consent dialog.
+- **Instant stop control:** saying “Stop” or “Stop listening”, running `scripts/tandem off`, or triggering `KillSwitch` immediately interrupts active work, cuts off spoken playback, and releases held inputs.
+- **Spoken replies with barge-in:** in live mic mode, Tandem speaks planner replies aloud via a local OpenAI-compatible Kokoro TTS server (`http://127.0.0.1:8880`, pass `--no-speak` to disable) and cuts off immediately when you speak over it.
 - **Offline tests:** the pytest suite uses no network and sends no real desktop input.
 
 ## Quick Start
@@ -85,11 +84,10 @@ nonprivate desktop. The planner can receive transcripts, focused window
 images, controls and open window titles, including in planner dry runs.
 
 ```sh
-scripts/tandem on --planner terra --terra-transport codex --live --ask-drive
+scripts/tandem on --planner terra --live
 ```
 
-Allow keyboard and pointer control for this login if you want to try
-typing. Wait for **Listening**. Say each line after the last result.
+Wait for **Listening**. Say each line after the last result.
 
 1. “Tandem, open Calculator and work out seventeen times twenty-three.”
 2. “Actually, make that twenty-seven times twenty-three.”
@@ -97,15 +95,18 @@ typing. Wait for **Listening**. Say each line after the last result.
 
 Look for **391**, then **621**. After 30 seconds of inactivity, start the
 next planner request with “Tandem” or “Hey Tandem” again. Local app and workspace
-commands still work without a wake phrase. Omit `--live` for a preview.
+commands still work without a wake phrase. Omit `--live` for a preview, add
+`--confirm` to opt into per-action confirmation prompts, or add `--no-speak` to
+keep replies visual-only.
 For the default Terra transport, Pi Durable, install Node 24 or newer and run
-`npm ci --prefix tandem/durable`. Sign in with
-`pi auth login openai` and omit `--terra-transport codex`. Go and Fireworks
-require Agent Vault. For a dry run, `scripts/tandem on --planner go` selects
-Go Fast and `scripts/tandem on --planner fireworks` selects Fireworks Standard.
-These Pi Durable planners send up to two screenshots per request, even in dry
-run. Add `--image-history 0` for text only. See [voice mode](tandem/VOICE.md)
-for other planners, data sharing and optional keybindings.
+`npm ci --prefix tandem/durable` and sign in with `pi auth login openai`.
+Use `--terra-transport codex` for the earlier Codex app-server transport. Go and
+Fireworks require Agent Vault. For a dry run, `scripts/tandem on --planner go`
+selects Go Fast and `scripts/tandem on --planner fireworks` selects Fireworks
+Standard. Pi Durable planners retain all screenshots across the conversation by
+default (`--image-history all`) until non-blocking background compaction summarizes
+older turns. Add `--image-history 0` for text only. See [voice mode](tandem/VOICE.md)
+for other planners, spoken replies, data sharing and optional keybindings.
 
 ### 4. Optional capture and app discovery
 

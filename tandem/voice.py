@@ -35,6 +35,13 @@ from tandem.pi_planner import DEFAULT_PI_MODEL, DEFAULT_PI_THINKING, PiRpcPlanne
 from tandem.screen import preload_controls
 from tandem.speech import BatchTranscriberAdapter, StreamingTranscriber, speech_events
 from tandem.stream_planner import LoopPlanner, PersistentTerraSession
+from tandem.tts import (
+    DEFAULT_TTS_SPEED,
+    DEFAULT_TTS_VOICE,
+    KokoroSpeaker,
+    Speaker,
+    has_pipewire_aec,
+)
 from tandem.intent import REQUEST, STOP, app_names, navigation_plan, normalize_voice
 from tandem.omarchy import ask_user, destination, navigate
 from tandem.voice_status import voice_status
@@ -140,6 +147,9 @@ class VoiceSession:
         terra: chatgpt.ChatGPTProvider | None,
         status: Callable[[str], None] = print,
         loop_planner: LoopPlanner | None = None,
+        speaker: Speaker | None = None,
+        confirmations: bool = False,
+        barge_in: str = "auto",
     ):
         self.live = live
         self.planner = planner
@@ -150,6 +160,10 @@ class VoiceSession:
         )
         self.loop_planner = loop_planner
         self.status = status
+        self.speaker = speaker
+        self.confirmations = confirmations
+        self.barge_in = barge_in
+        self.has_aec = False
         self.names = app_names()
         service = DecisionService(proxied=planner in (DEEPSEEK, DEEPSEEK + "-fast") or planner in FIREWORKS_BY_ID)
         # The continuous loop can use a local wake phrase. Legacy planning requires Jev.
@@ -229,7 +243,7 @@ class VoiceSession:
                 step: dict[str, Any] = {}
                 steps.append(step)
                 step["start_ms"] = round((perf_counter() - start) * 1000)
-                await navigate(destination(label), self.stop, self.live, step)
+                await navigate(destination(label), self.stop, self.live, step, confirmations=self.confirmations)
             record["outcome"] = "verified" if self.live else "dry-run"
             self.status(("Verified " if self.live else "Would open ") + " → ".join(actions))
         except asyncio.CancelledError:
@@ -389,12 +403,15 @@ class VoiceSession:
             drive=self.drive,
             stop=self.stop,
             status=self.status,
+            speak=self.speaker.speak if self.speaker is not None else None,
+            on_barge_in=self.speaker.cancel if self.speaker is not None and self.barge_in != "off" else None,
             service=self.service,
             jev_screen=self.jev_screen,
             t3_client=self.t3,
             observe=teacher.observe if teacher else None,
             on_trace=on_trace,
             on_addressed=on_addressed,
+            confirmations=self.confirmations,
         )
         self.continuous = loop
         onset_gen = 0
@@ -439,6 +456,8 @@ class VoiceSession:
                 if event.kind == "stop":
                     if replay:
                         print(json.dumps(dict(transcript=event.text, stt_ms=event.stt_ms, kind="stop")))
+                    if self.speaker is not None:
+                        self.speaker.cancel()
                     self.stop.trigger("voice stop")
                     await loop.interrupt(reason="voice stop")
                     return
@@ -449,6 +468,9 @@ class VoiceSession:
                     self.status(idle)
                     continue
                 transcript = event.text
+                if self.speaker is not None and self.speaker.is_probable_echo(transcript):
+                    self.status(idle)
+                    continue
                 text = normalize_voice(transcript)
                 if replay:
                     print(json.dumps(dict(transcript=transcript, stt_ms=event.stt_ms)))
@@ -483,6 +505,8 @@ class VoiceSession:
                     else None,
                 )
         finally:
+            if self.speaker is not None:
+                self.speaker.cancel()
             self.stop.trigger("listener closed")
             await loop.stop_all()
             self.continuous = None
@@ -537,34 +561,70 @@ async def run_voice(args: argparse.Namespace) -> None:
             "fireworks": fireworks_model.rsplit("/", 1)[-1],
             "pi": getattr(args, "pi_model", DEFAULT_PI_MODEL),
         }[args.planner]
-        session = VoiceSession(live=args.live, planner=planner, terra=terra, status=status, loop_planner=loop_planner)
+        speak_opt = getattr(args, "speak", None)
+        want_speak = bool(args.live and not args.wav) if speak_opt is None else bool(speak_opt)
+        speaker: Speaker | None = (
+            KokoroSpeaker(
+                url=getattr(args, "tts_url", None),
+                voice=getattr(args, "tts_voice", DEFAULT_TTS_VOICE),
+                speed=getattr(args, "tts_speed", DEFAULT_TTS_SPEED),
+            )
+            if want_speak
+            else None
+        )
+        confirm_opt = getattr(args, "confirm", None)
+        session = VoiceSession(
+            live=args.live,
+            planner=planner,
+            terra=terra,
+            status=status,
+            loop_planner=loop_planner,
+            speaker=speaker,
+            confirmations=bool(confirm_opt) if confirm_opt is not None else False,
+            barge_in=getattr(args, "barge_in", "auto"),
+        )
 
         session.jev_screen = getattr(args, "jev_screen", False)
         task = asyncio.current_task()
         assert task
         asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
 
-        if args.live and args.ask_drive and planner:
-            consent = Path(os.environ["XDG_RUNTIME_DIR"]) / "tandem/drive-consent"
-            disclosure = (
-                "Start with “Hey Tandem”. Speech during a task and for 30 seconds afterward can go to the planner. "
-                if session.service is None
-                else "Speech text can go to Jev on OpenRouter. The legacy loop can also send images and controls to Jev. "
-            )
-            if session.jev_screen:
-                disclosure += "Screen inspection can also send the focused window to Jev. "
-            session.drive = consent.exists() or await ask_user(
-                "Allow Tandem to control the keyboard and mouse while listening until logout? "
-                f"{disclosure}The planner can receive requests, window titles, controls and focused window images. "
-                "Say “Stop listening” or run scripts/tandem off to stop. Cancel keeps background controls only."
-            )
-            if session.drive:
-                consent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                consent.touch()
+        if args.live and planner:
+            if getattr(args, "background", False):
+                session.drive = False
+                if confirm_opt is None:
+                    session.confirmations = False
+            elif getattr(args, "ask_drive", False):
+                consent = Path(os.environ["XDG_RUNTIME_DIR"]) / "tandem/drive-consent"
+                disclosure = (
+                    "Start with “Hey Tandem”. Speech during a task and for 30 seconds afterward can go to the planner. "
+                    if session.service is None
+                    else "Speech text can go to Jev on OpenRouter. The legacy loop can also send images and controls to Jev. "
+                )
+                if session.jev_screen:
+                    disclosure += "Screen inspection can also send the focused window to Jev. "
+                session.drive = consent.exists() or await ask_user(
+                    "Allow Tandem to control the keyboard and mouse while listening until logout? "
+                    f"{disclosure}The planner can receive requests, window titles, controls and focused window images. "
+                    "Say “Stop listening” or run scripts/tandem off to stop. Cancel keeps background controls only."
+                )
+                if session.drive:
+                    consent.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    consent.touch()
+                if confirm_opt is None:
+                    session.confirmations = True
+            else:
+                # Streamlined live default: direct Drive mode without modal consent/confirmation friction.
+                session.drive = True
+                if confirm_opt is None:
+                    session.confirmations = False
 
         warm_target = loop_planner or terra
         warm = asyncio.create_task(warm_target.warm()) if warm_target else None
         try:
+            if speaker is not None:
+                await speaker.warm()
+                session.has_aec = has_pipewire_aec()
             if planner and session.service is not None:
                 await session.service.start()
             if args.notify and not args.wav and trace_bucket():
@@ -572,6 +632,8 @@ async def run_voice(args: argparse.Namespace) -> None:
             await listen_with_parakeet(session, args.wav)
         finally:
             print("Listening off", flush=True)
+            if speaker is not None:
+                await speaker.close()
             if session.service is not None:
                 await session.service.close()
             if isinstance(loop_planner, PiRpcPlanner):
@@ -608,7 +670,17 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
         def voiced(pcm: bytes) -> bool:
             nonlocal speaking_active
             prob = float(vad.stream_feed(samples(pcm)).probs[0])
-            speaking_active = gate.evaluate(prob, last_rms, active=speaking_active)
+            rms_boost = (
+                2.2
+                if (
+                    session.speaker is not None
+                    and session.speaker.in_echo_window
+                    and session.barge_in == "auto"
+                    and not session.has_aec
+                )
+                else 1.0
+            )
+            speaking_active = gate.evaluate(prob, last_rms, active=speaking_active, rms_boost=rms_boost)
             return speaking_active
 
         def legacy_voiced(pcm: bytes) -> bool:
@@ -648,7 +720,50 @@ async def listen_with_parakeet(session: VoiceSession, wav: Path | None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wav", type=Path, help="Replay 16 kHz WAV instead of using the default microphone")
-    parser.add_argument("--live", action="store_true", help="Allow guarded desktop actions")
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Run live desktop actions in direct Drive mode without confirmation popups by default",
+    )
+    parser.add_argument(
+        "--confirm",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Opt into per-action confirmation prompts in live mode (default: off for --live, on for --ask-drive)",
+    )
+    parser.add_argument(
+        "--background",
+        action="store_true",
+        help="Restrict --live to background/native actions without keyboard or mouse Drive",
+    )
+    parser.add_argument(
+        "--speak",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Speak replies aloud via local Kokoro TTS (default: on in live mic mode, off in dry-run/wav)",
+    )
+    parser.add_argument(
+        "--tts-url",
+        default=None,
+        help="Local Kokoro TTS endpoint (default: $TANDEM_TTS_URL or http://127.0.0.1:8880/v1/audio/speech)",
+    )
+    parser.add_argument(
+        "--tts-voice",
+        default=DEFAULT_TTS_VOICE,
+        help=f"Kokoro voice name or blend (default: {DEFAULT_TTS_VOICE})",
+    )
+    parser.add_argument(
+        "--tts-speed",
+        type=float,
+        default=DEFAULT_TTS_SPEED,
+        help=f"Kokoro speech speed 0.5-2.0 (default: {DEFAULT_TTS_SPEED})",
+    )
+    parser.add_argument(
+        "--barge-in",
+        choices=["auto", "immediate", "off"],
+        default="auto",
+        help="How speech onset interrupts spoken replies (default: auto, echo-aware on speakers)",
+    )
     parser.add_argument(
         "--planner",
         choices=["local", "terra", "go", "fireworks", "pi"],

@@ -142,13 +142,23 @@ class NavigationSession(Session):
 class NavigationClient:
     """Send exactly one known destination through Freefall."""
 
-    def __init__(self, target: Destination, stop: KillSwitch, live: bool, confirm: Confirmation = ask_user):
+    def __init__(
+        self,
+        target: Destination,
+        stop: KillSwitch,
+        live: bool,
+        confirm: Confirmation = ask_user,
+        *,
+        confirmations: bool = True,
+    ):
         self.target = target
         self.confirm = confirm
+        self.confirmations = confirmations
         self.stop = stop
         self.line = f'open "{target.label}"'
         self.session = NavigationSession(Config(decider="local"), self)
         self.session.platform = "linux"
+        self.session.confirmations = confirmations
         self.session.modes.add("background")
         self.session.mode = "background" if live else "dry-run"
 
@@ -156,7 +166,8 @@ class NavigationClient:
         message = json.loads(payload)
         data = message["data"]
         if message["type"] == "confirm.request":
-            self.session.resolve(data["confirm_id"], await self.confirm(data["summary"]))
+            approved = not self.stop.stopped if not self.confirmations else await self.confirm(data["summary"])
+            self.session.resolve(data["confirm_id"], approved)
         if message["type"] == "computer.commands":
             (item,) = data["cmds"]
             if self.session.mode != "background" or self.stop.stopped or item["line"] != self.line:
@@ -185,14 +196,20 @@ class NavigationClient:
 
 
 async def navigate(
-    target: Destination, stop: KillSwitch, live: bool, step: dict[str, Any], *, confirm: Confirmation = ask_user
+    target: Destination,
+    stop: KillSwitch,
+    live: bool,
+    step: dict[str, Any],
+    *,
+    confirm: Confirmation = ask_user,
+    confirmations: bool = True,
 ) -> None:
     """Require two consecutive observations of the requested foreground destination."""
     expected = target.address or target.window_class or target.label
     step.update(target=target.label, expected=expected, verified=False)
     if stop.stopped:
         raise RuntimeError("Stopped")
-    client = NavigationClient(target, stop, live, confirm)
+    client = NavigationClient(target, stop, live, confirm, confirmations=confirmations)
     if not live:
         await client.dispatch()
         return

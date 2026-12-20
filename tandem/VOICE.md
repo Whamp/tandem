@@ -1,7 +1,7 @@
 # Freefall voice control on Omarchy
 
 Use the [quick start](../README.md#quick-start) for the first run.
-In the checkout, run `scripts/tandem on --planner terra --terra-transport codex --live --ask-drive`
+In the checkout, run `scripts/tandem on --planner terra --live`
 and wait for **Tandem | Listening**. On a fresh install, say “Hey Tandem”
 at the start of a planner request. For the next 30 seconds you can follow
 up without repeating the name. Pause between requests.
@@ -26,12 +26,35 @@ Try these commands.
 
 ## What runs when listening
 
-With `--live --ask-drive` and a planner, a dialog asks for keyboard and pointer control (Freefall Drive mode). Allow
-remembers the choice in `$XDG_RUNTIME_DIR/tandem/drive-consent` until logout.
-Cancel uses Background mode for this activation. This still allows app
-switches and accessible control actions. Stop listening and remove that
-file to revoke Drive access sooner. Freefall separately asks for confirmation
-when an individual command needs it. Cancel is the default.
+With `--live` and a planner, Tandem starts directly in Drive mode without
+confirmation dialogs so voice workflows run smoothly. Say “Stop” or
+“Stop listening”, or run `scripts/tandem off`, to interrupt immediately at any
+time. Pass `--confirm` to opt into per-action confirmation dialogs,
+`--background` to restrict live mode to background/native actions without
+keyboard or mouse Drive, or `--ask-drive` for the interactive Drive consent
+dialog (stored until logout in `$XDG_RUNTIME_DIR/tandem/drive-consent`).
+
+### Spoken replies and barge-in
+
+In live microphone mode, Tandem speaks `say` updates and final `done` replies
+aloud using a local OpenAI-compatible Kokoro TTS server
+(`http://127.0.0.1:8880/v1/audio/speech`, configurable via `--tts-url`,
+`--tts-voice`, and `--tts-speed`). Replies are cleaned by
+[speakable.py](speakable.py) (~0.05–0.36 ms) and synthesized sentence-by-sentence
+while streaming raw 24 kHz PCM into PipeWire (`pw-cat` with 30 ms latency),
+keeping time-to-first-audio around 200–300 ms on multi-sentence replies instead
+of waiting seconds for whole-reply synthesis. If the local Kokoro server is
+unavailable, Tandem falls back cleanly to visual status updates. Pass
+`--no-speak` to disable spoken replies.
+
+Barge-in cuts off playback immediately on speech onset or `"stop"`. With
+`--barge-in auto` (the default), Tandem checks whether PipeWire echo
+cancellation (AEC) is active on the default mic source; on open speakers without
+AEC, it raises the voice gate's RMS onset threshold during playback and drops
+high-overlap self-echo transcripts while still letting near-field speech,
+`"stop"`, and `"Hey Tandem"` break through immediately. Use
+`--barge-in immediate` on headphones/AEC or `--barge-in off` to disable onset
+cutoff.
 
 Named app and workspace switches run locally through Freefall's gate
 and executor, even without a wake phrase. For other requests the
@@ -67,15 +90,14 @@ result checks. It requires the decision service even on the first request.
 Audio stays local. Anyone within earshot can issue a command while the
 microphone is on. When enabled, Jev can receive ambient speech as text.
 The continuous Pi Durable planners can receive window titles, controls,
-visible text, app names and speech. They send up to two screenshots on each
-turn, including during dry runs. For example, after screens A, B and C,
-Tandem sends B and C along with the earlier text. Pi Durable can still hold A
-in the local process until the conversation resets. A does not contribute
-image tokens to that request.
+visible text, app names and speech. By default (`--image-history all`), they
+retain every screenshot in the append-only conversation so provider prefix
+caches stay hot until non-blocking background compaction summarizes older turns
+and drops their screenshots.
 
-Use `--image-history N` to set the number of screenshots, including the current
-one. Choose 1 for the current view or 0 for text only. A missing or
-password-marked frame suppresses all planner images for that turn.
+Use `--image-history N` to cap per-request screenshots (choose `1` for only the
+current view or `0` for text only). A missing or password-marked frame
+suppresses planner images for that turn.
 This option does not control separate Jev calls. Planners can receive visible Omarchy menu labels. The legacy loop can
 send focused window images and control labels to Jev. Screenshots
 can contain private information. They capture the visible desktop rectangle,

@@ -183,6 +183,7 @@ class _LoopSessionBridge:
     native_hub: NativeHub
     get_window_address: Callable[[], str]
     confirm: Confirmation | None = None
+    confirmations_enabled: bool = True
     confirmations: list[dict[str, Any]] = field(default_factory=list)
     session: Session | None = None
 
@@ -198,6 +199,11 @@ class _LoopSessionBridge:
                 confirmed = self.native_hub.confirmation(action.args["text"])
                 if confirmed:
                     summary = confirmed
+        if not self.confirmations_enabled:
+            approved = not self.stop.stopped
+            self.confirmations.append({"summary": summary, "approved": approved, "auto": True})
+            self.session.resolve(data["confirm_id"], approved)
+            return
         self.status("Waiting for confirmation…")
         target_addr = self.get_window_address()
         approved = await (self.confirm or ask_user)(summary)
@@ -223,6 +229,8 @@ class ContinuousLoop:
         drive: bool,
         stop: KillSwitch,
         status: Callable[[str], None] = print,
+        speak: Callable[[str], None] | None = None,
+        on_barge_in: Callable[[], None] | None = None,
         service: DecisionService | None = None,
         t3_client: t3.T3Code | None = None,
         native_hub: NativeHub | None = None,
@@ -235,6 +243,7 @@ class ContinuousLoop:
         max_ticks: int = DEFAULT_MAX_TICKS,
         require_addressed_when_cold: bool = True,
         confirm: Confirmation | None = None,
+        confirmations: bool = True,
         speculative_branching: bool = True,
     ) -> None:
         self.planner = planner
@@ -243,6 +252,9 @@ class ContinuousLoop:
         self.drive = drive
         self.stop = stop
         self.status = status
+        self.speak = speak
+        self.on_barge_in = on_barge_in
+        self.confirmations = confirmations
         self.service = service
         self.t3 = t3_client or (native_hub.t3 if native_hub is not None else t3.T3Code())
         self.native = native_hub or NativeHub(t3_client=self.t3)
@@ -259,11 +271,13 @@ class ContinuousLoop:
             native_hub=self.native,
             get_window_address=self._current_window_address,
             confirm=confirm,
+            confirmations_enabled=confirmations,
         )
         self.session: _LoopSession = _LoopSession(Config(decider="local"), self._bridge)
         self.session.platform = "linux"
         self.session.owner = True
         self.session.consent = self.session.drive_consent(drive)
+        self.session.confirmations = confirmations
         self.session.modes.update({"background", "drive"})
         if live:
             self.session.mode = "drive" if drive else "background"
@@ -364,6 +378,8 @@ class ContinuousLoop:
 
     async def interrupt(self, *, reason: str = "interrupted") -> None:
         """Immediately interrupt any in-flight turn and release held inputs."""
+        if self.on_barge_in:
+            self.on_barge_in()
         self._ticket += 1
         self._speaking_hold = False
         self._pending_speech = None
@@ -382,6 +398,8 @@ class ContinuousLoop:
 
     async def on_speech_onset(self, speech_start: float | None = None) -> None:
         """Hold outgoing input immediately if a task is running, and refresh the hot frame."""
+        if self.on_barge_in:
+            self.on_barge_in()
         self.watcher.poke()
         if self.active:
             self._ticket += 1
@@ -592,6 +610,8 @@ class ContinuousLoop:
             text = str(cmd.args.get("text") or "")
             if text and self.live:
                 self.status(text)
+                if self.speak:
+                    self.speak(text)
             return _ExecutionReceipt(raw_line, True, text), None, False
         if cmd.verb == "wait":
             ms = min(int(cmd.args.get("ms", 0)), int(DEFAULT_WAIT_CAP_S * 1000))
@@ -798,6 +818,7 @@ class ContinuousLoop:
             repeat_count = 0
             error_streak = 0
             final_message = ""
+            last_spoken_say = ""
 
             def cancelled() -> bool:
                 if self.stop.stopped or self._speaking_hold or ticket != self._ticket:
@@ -949,6 +970,8 @@ class ContinuousLoop:
                                 tick_had_native = True
                             if line.startswith("say "):
                                 tick_said = receipt.detail
+                                if tick_said and self.live:
+                                    last_spoken_say = tick_said
                             if term is not None:
                                 terminal_msg = term
                             if stop_turn and term is None:
@@ -1124,6 +1147,14 @@ class ContinuousLoop:
             if final_message:
                 record["summary"] = final_message
                 self.status(final_message)
+                if (
+                    self.live
+                    and self.speak
+                    and record["outcome"] == "done"
+                    and final_message != last_spoken_say
+                    and not (last_spoken_say and final_message.strip().lower() == "done")
+                ):
+                    self.speak(final_message)
         except asyncio.CancelledError:
             record["outcome"] = "interrupted"
             raise

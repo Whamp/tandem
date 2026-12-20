@@ -24,12 +24,13 @@ Keyboard execution is a separate [Omarchy issue](tandem/MILESTONE-0.md).
 - Reimplement localdive's ideas. Do not paste its code: it is Apache-2.0 and this
   repository is MIT. If a copy is ever worth it, keep its license notice.
 
-## Rules that must not weaken
+## Trust and execution rules
 
-- Every action goes through Freefall's safety gate, executor and stop control.
-- The picker's confidence means "this is the control you named". It never means
-  "this is safe". High confidence must not skip a confirmation.
-- Dry run stays the default. Tests use no network and send no real input.
+- Dry run stays the default when `--live` is omitted. Tests use no network and send no real input.
+- Instant stop control (`KillSwitch`, voice "stop", `scripts/tandem off`) always interrupts immediately and releases held inputs.
+- Live voice mode (`--live`) runs in direct Drive mode without modal confirmation dialogs by default. `--confirm`, `--background`, and `--ask-drive` stay available as opt-in guardrails, not mandatory friction.
+- Do not design new features around defensive confirmation flows or treat safety popups as the primary UX.
+- Keep upstream Freefall's `SafetyGate` intact for callers that opt into confirmations (`confirmations=True`).
 
 ## Checks
 
