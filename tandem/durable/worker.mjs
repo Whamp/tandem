@@ -1,89 +1,67 @@
 import { deepSeekRequest } from "./request.mjs";
 import { visualContext } from "./history.mjs";
+import { registryForModel } from "./registry.mjs";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT as ctx } from "@earendil-works/chord/context";
-import { createModels, createProvider } from "@earendil-works/pi-ai/models";
-import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
 import {
   AssistantEntry,
   Harness,
   MemoryStorage,
+  UsageDoc,
   createRegistry,
   defineExtension,
   GenerationTask,
   hook,
 } from "@earendil-works/pi-durable";
 
-const [provider, modelId, thinkingLevel, limit, instructions] = process.argv.slice(2);
+const [provider, modelId, thinkingLevel, limit, rootInstructions] = process.argv.slice(2);
+const defaultLimit = Number(limit);
 const emit = (event) => console.log(JSON.stringify(event));
-async function registryForModel() {
-  if (provider === "openai") {
-    const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
-    const models = await ModelRuntime.create({ modelsPath: null });
-    if (!models.isUsingOAuth("openai")) throw Error("Pi OpenAI OAuth required");
-    return models;
-  }
-  const models = createModels();
-  const go = provider === "go";
-  const baseUrl = go
-    ? "https://opencode.ai/inference/go/openai/v1"
-    : "https://api.fireworks.ai/inference/v1";
-  models.setProvider(
-    createProvider({
-      id: provider,
-      name: provider,
-      baseUrl,
-      api: openAICompletionsApi(),
-      auth: {
-        apiKey: {
-          name: "Agent Vault",
-          resolve: async () => ({ auth: { apiKey: "agent-vault" } }),
-        },
-      },
-      models: [
-        {
-          id: modelId,
-          name: modelId,
-          api: "openai-completions",
-          provider,
-          baseUrl,
-          headers: go ? { "x-opencode-session": randomUUID() } : {},
-          reasoning: true,
-          input: ["text", "image"],
-          contextWindow: 131072,
-          // Pi requires model metadata even though the request omits a token limit.
-          maxTokens: 131072,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        },
-      ],
-    }),
-  );
-  return models;
-}
-let images = 0,
-  hasFrame = false;
+
+// Per-conversation request state so concurrent forks never race on image limits or counts.
+const convState = new Map();
+let sessionCacheKey;
+let active;
+
 const registry = createRegistry();
 registry.install(
   defineExtension({
     name: "tandem",
     hooks: [
       hook(GenerationTask, {
-        beforeRequest({ messages }) {
-          return { messages: visualContext(messages, Number(limit), hasFrame) };
+        beforeRequest({ messages }, api) {
+          const st = convState.get(api.conversationId);
+          const lim = st ? st.limit : defaultLimit;
+          const hf = st ? st.hasFrame : false;
+          return { messages: visualContext(messages, lim, hf) };
         },
-        beforeProviderRequest({ payload }) {
-          images = (payload.messages ?? payload.input)
-            .flatMap((m) => m.content ?? [])
+        beforeProviderRequest({ payload }, api) {
+          const st = convState.get(api.conversationId);
+          const imgCount = (payload.messages ?? payload.input ?? [])
+            .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
             .filter((c) => ["image_url", "input_image"].includes(c.type)).length;
-          if (provider === "openai") return;
+          if (st) st.images = imgCount;
+          if (provider === "openai") {
+            if (active && api.conversationId === active.id) {
+              if (!sessionCacheKey && payload.prompt_cache_key) {
+                sessionCacheKey = payload.prompt_cache_key;
+              } else if (sessionCacheKey && payload.prompt_cache_key !== sessionCacheKey) {
+                return { payload: { ...payload, prompt_cache_key: sessionCacheKey } };
+              }
+            } else if (st?.shareCacheKey && sessionCacheKey && payload.prompt_cache_key !== sessionCacheKey) {
+              return { payload: { ...payload, prompt_cache_key: sessionCacheKey } };
+            }
+            return;
+          }
           return { payload: deepSeekRequest(payload, thinkingLevel) };
         },
       }),
     ],
   }),
 );
-const models = await registryForModel();
+
+const models = await registryForModel(provider, modelId);
 const harness = await Harness.open(
   new MemoryStorage(),
   {
@@ -93,18 +71,33 @@ const harness = await Harness.open(
   },
   ctx,
 );
-const root = await harness.root(ctx, {
+active = await harness.root(ctx, {
   agent: {
     model: { provider, modelId },
     thinkingLevel,
-    instructions,
+    instructions: rootInstructions,
     tools: [],
   },
 });
 const workerId = randomUUID();
+
+async function readConvUsage(conv) {
+  return conv.commit(async (tx) => {
+    const doc = await tx.doc(UsageDoc, conv.id);
+    const first = Object.values(doc.models)[0];
+    return first ? JSON.parse(JSON.stringify(first)) : {};
+  }, ctx);
+}
+
 async function startTurn(req) {
-  emit({ type: "response", id: req.id, success: true, workerId });
-  hasFrame = Boolean(req.images?.length);
+  const conv = active;
+  emit({ type: "response", id: req.id, success: true, workerId, conversationId: conv.id });
+  convState.set(conv.id, {
+    limit: defaultLimit,
+    hasFrame: Boolean(req.images?.length),
+    images: 0,
+    shareCacheKey: true,
+  });
   let sent = "";
   function stream(message) {
     if (!message) return;
@@ -123,19 +116,19 @@ async function startTurn(req) {
       });
     sent = text;
   }
-  const watch = await root.watch(ctx);
+  const watch = await conv.watch(ctx);
   watch.start((call) => {
     if (call.kind === "value") stream(call.value.docs["pi.live"]?.generation?.message);
   });
   const content = [...(req.images ?? []), { type: "text", text: req.message }];
-  const submission = await root.submit({ type: "input", content }, ctx);
-  return { submission, watch, stream, cancelled: false };
+  const submission = await conv.submit({ type: "input", content }, ctx);
+  return { conv, submission, watch, stream, cancelled: false };
 }
 
 let previousUsage = {};
-async function accountForCompaction(answer) {
-  // The harness includes blocking summary generation in its cumulative usage.
-  const current = Object.values((await harness.usage(ctx)).models)[0] ?? {};
+async function accountForCompaction(conv, answer) {
+  // Read this conversation's own UsageDoc so concurrent forks never pollute compaction accounting.
+  const current = await readConvUsage(conv);
   const extra = {};
   for (const k of ["input", "output", "cacheRead", "cacheWrite", "reasoning"]) {
     if (current[k] !== undefined)
@@ -150,39 +143,248 @@ async function finishTurn(turn) {
   await turn.watch.stop();
   if (settled.status !== "done" && !turn.cancelled) throw Error("Generation failed");
   if (settled.status === "done") {
-    const answer = await root.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx);
+    const answer = await turn.conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx);
     const msg = answer.model[0];
     if (!turn.cancelled) turn.stream(msg);
-    await accountForCompaction(msg.usage);
+    await accountForCompaction(turn.conv, msg.usage);
+    const imgs = convState.get(turn.conv.id)?.images ?? 0;
     emit({
       type: "message_end",
-      message: { usage: msg.usage, images, stopReason: msg.stopReason },
+      message: { usage: msg.usage, images: imgs, stopReason: msg.stopReason },
+      entryId: settled.answer,
+      conversationId: turn.conv.id,
     });
   }
-  if (settled.status !== "done")
-    previousUsage = Object.values((await harness.usage(ctx)).models)[0] ?? {};
+  if (settled.status !== "done") previousUsage = await readConvUsage(turn.conv);
   emit({ type: "agent_settled" });
 }
 
-// Keep reading control messages during generation. Abort just the active
-// submission. The conversation and its compaction history belong to the listener.
-let active;
-for await (const line of createInterface({ input: process.stdin })) {
-  const req = JSON.parse(line);
-  if (req.type === "abort" && active) {
-    active.cancelled = true;
-    await root.abort(ctx);
-    await active.done;
-    active = undefined;
-  } else if (req.type === "prompt") {
-    await active?.done;
-    active = await startTurn(req);
-    active.done = finishTurn(active);
+// Concurrent forked and isolated conversations live inside the same Harness.
+const keptForks = new Map();
+const runningByReqId = new Map();
+const runningByForkId = new Map();
+
+async function openForkConversation(req) {
+  if (req.forkId && keptForks.has(req.forkId)) {
+    return { conv: keptForks.get(req.forkId), forkedFrom: null };
+  }
+  const inheritContext = req.inheritContext !== false;
+  let anchor = typeof req.at === "number" ? req.at : null;
+  if (inheritContext && anchor === null) {
+    const recent = await active.entries({}, 1, undefined, ctx);
+    if (recent.items.length > 0) anchor = recent.items[0].id;
+  }
+  if (inheritContext && anchor !== null) {
+    const agent = { compaction: { enabled: false } };
+    if (typeof req.systemPrompt === "string") agent.instructions = req.systemPrompt;
+    const conv = await active.fork(anchor, { ownership: { kind: "none" }, agent }, ctx);
+    return { conv, forkedFrom: anchor };
+  }
+  const conv = await harness.createConversation(
+    {
+      ownership: { kind: "none" },
+      agent: {
+        model: { provider, modelId },
+        thinkingLevel,
+        instructions: typeof req.systemPrompt === "string" ? req.systemPrompt : rootInstructions,
+        tools: [],
+        compaction: { enabled: false },
+      },
+    },
+    ctx,
+  );
+  return { conv, forkedFrom: null };
+}
+
+function startForkTurn(req) {
+  const forkId = req.forkId || `fork-${randomUUID()}`;
+  const reqId = req.id;
+  const prevOnSameFork = runningByForkId.get(forkId);
+  const entry = { forkId, reqId, conv: null, cancelled: false, done: null };
+  runningByReqId.set(reqId, entry);
+  runningByForkId.set(forkId, entry);
+
+  entry.done = (async () => {
+    try {
+      if (prevOnSameFork) await prevOnSameFork.done;
+      if (entry.cancelled) {
+        emit({ type: "fork_result", id: reqId, forkId, ok: false, error: "aborted", workerId });
+        return;
+      }
+      const { conv, forkedFrom } = await openForkConversation(req);
+      entry.conv = conv;
+      if (req.keep) keptForks.set(forkId, conv);
+      if (entry.cancelled) {
+        if (!req.keep) convState.delete(conv.id);
+        emit({ type: "fork_result", id: reqId, forkId, ok: false, error: "aborted", workerId });
+        return;
+      }
+
+      const imageLimit = typeof req.imageLimit === "number" ? req.imageLimit : defaultLimit;
+      const hasFrame = req.hasFrame !== undefined ? Boolean(req.hasFrame) : Boolean(req.images?.length);
+      convState.set(conv.id, {
+        limit: imageLimit,
+        hasFrame,
+        images: 0,
+        shareCacheKey: Boolean(forkedFrom !== null || (req.inheritContext !== false && req.forkId)),
+      });
+
+      const content = [...(req.images ?? []), { type: "text", text: req.message }];
+      const submission = await conv.submit({ type: "input", content }, ctx);
+      const settled = await submission.wait(ctx);
+      const imgs = convState.get(conv.id)?.images ?? 0;
+
+      if (settled.status !== "done") {
+        const detail = settled.detail || settled.reason || settled.status || "fork generation failed";
+        emit({
+          type: "fork_result",
+          id: reqId,
+          forkId,
+          conversationId: conv.id,
+          forkedFrom,
+          ok: false,
+          error: entry.cancelled ? "aborted" : String(detail),
+          images: imgs,
+          workerId,
+        });
+        return;
+      }
+
+      const answer = await conv.commit((tx) => tx.entry(AssistantEntry, settled.answer), ctx);
+      const msg = answer.model[0];
+      const text = msg.content
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("");
+      emit({
+        type: "fork_result",
+        id: reqId,
+        forkId,
+        conversationId: conv.id,
+        entryId: settled.answer,
+        forkedFrom,
+        ok: true,
+        text,
+        usage: msg.usage,
+        images: imgs,
+        stopReason: msg.stopReason,
+        workerId,
+      });
+    } catch (err) {
+      emit({
+        type: "fork_result",
+        id: reqId,
+        forkId,
+        ok: false,
+        error: err?.message || String(err),
+        workerId,
+      });
+    } finally {
+      if (runningByReqId.get(reqId) === entry) runningByReqId.delete(reqId);
+      if (runningByForkId.get(forkId) === entry) runningByForkId.delete(forkId);
+      if (!req.keep && entry.conv && !keptForks.has(forkId)) {
+        convState.delete(entry.conv.id);
+      }
+    }
+  })();
+}
+
+async function handleAdoptFork(req, currentTurn) {
+  try {
+    const forkId = req.forkId;
+    const inflight = runningByForkId.get(forkId);
+    if (inflight) await inflight.done;
+    const conv = keptForks.get(forkId);
+    if (!conv) {
+      emit({ type: "fork_response", id: req.id, success: false, error: `unknown fork: ${forkId}`, workerId });
+      return false;
+    }
+    if (currentTurn) await currentTurn.done;
+
+    active = conv;
+    keptForks.delete(forkId);
+    await active.configure(
+      {
+        instructions: typeof req.instructions === "string" ? req.instructions : rootInstructions,
+        compaction: { enabled: true, backgroundTokens: 0 },
+      },
+      ctx,
+    );
+    previousUsage = await readConvUsage(active);
+    emit({
+      type: "fork_response",
+      id: req.id,
+      success: true,
+      forkId,
+      conversationId: active.id,
+      workerId,
+    });
+    return true;
+  } catch (err) {
+    emit({
+      type: "fork_response",
+      id: req.id,
+      success: false,
+      error: err?.message || String(err),
+      workerId,
+    });
+    return false;
   }
 }
-if (active) {
-  active.cancelled = true;
-  await root.abort(ctx);
-  await active.done;
+
+async function handleReleaseFork(req) {
+  const forkId = req.forkId;
+  const inflight = runningByForkId.get(forkId);
+  if (inflight) {
+    inflight.cancelled = true;
+    if (inflight.conv) await inflight.conv.abort(ctx).catch(() => {});
+    await inflight.done;
+  }
+  const conv = keptForks.get(forkId);
+  keptForks.delete(forkId);
+  if (conv && conv.id !== active.id) convState.delete(conv.id);
+  emit({ type: "fork_response", id: req.id, success: true, forkId, workerId });
 }
+
+// Keep reading control messages during generation so aborts and concurrent forks run immediately.
+let activeTurn;
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  if (req.type === "abort") {
+    const forkRun = req.id ? runningByReqId.get(req.id) : undefined;
+    if (forkRun) {
+      forkRun.cancelled = true;
+      if (forkRun.conv) forkRun.conv.abort(ctx).catch(() => {});
+    } else if (activeTurn) {
+      activeTurn.cancelled = true;
+      await active.abort(ctx);
+      await activeTurn.done;
+      activeTurn = undefined;
+    }
+  } else if (req.type === "prompt") {
+    await activeTurn?.done;
+    activeTurn = await startTurn(req);
+    activeTurn.done = finishTurn(activeTurn);
+  } else if (req.type === "fork_turn") {
+    startForkTurn(req);
+  } else if (req.type === "adopt_fork") {
+    if (await handleAdoptFork(req, activeTurn)) activeTurn = undefined;
+  } else if (req.type === "release_fork") {
+    await handleReleaseFork(req);
+  }
+}
+
+if (activeTurn) {
+  activeTurn.cancelled = true;
+  await active.abort(ctx).catch(() => {});
+  await activeTurn.done;
+}
+await Promise.allSettled(
+  [...runningByReqId.values()].map(async (entry) => {
+    entry.cancelled = true;
+    if (entry.conv) await entry.conv.abort(ctx).catch(() => {});
+    await entry.done;
+  }),
+);
 await harness.close(ctx);

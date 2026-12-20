@@ -603,3 +603,211 @@ def test_concurrency_eval_grades_reads_subagents_mixed_and_serial_mode(monkeypat
         assert res["no_reread_t2"] is True
 
     asyncio.run(run())
+
+
+def test_durable_planner_multiplexes_midstream_forks_and_continues_from_adopted_fork():
+    from freefall.providers.base import ProviderError
+    from freefall.types import Frame
+    from tandem.durable_planner import DurablePlanner
+    from test_tandem_continuous import make_jpeg
+
+    class FakeWorkerTransport:
+        def __init__(self):
+            self.sent: list[dict] = []
+            self.inbox: asyncio.Queue[dict | None] = asyncio.Queue()
+            self.started = False
+            self.closed = False
+
+        async def start(self):
+            self.started = True
+
+        async def send(self, payload):
+            self.sent.append(payload)
+
+        async def recv(self):
+            return await self.inbox.get()
+
+        async def close(self):
+            self.closed = True
+            await self.inbox.put(None)
+
+        def stderr_tail(self):
+            return ""
+
+    async def run():
+        transports: list[FakeWorkerTransport] = []
+
+        def factory(argv, cwd):
+            t = FakeWorkerTransport()
+            transports.append(t)
+            return t
+
+        planner = DurablePlanner("go", "test", cwd=".", image_history=2, transport_factory=factory)
+        same_jpeg = make_jpeg()[0]
+        other_jpeg = make_jpeg()[0] + b"\x00"
+        active_frame = Frame(same_jpeg, 320, 200, 0, meta={"password": False})
+        other_frame = Frame(other_jpeg, 320, 200, 0, meta={"password": False})
+        pw_frame = Frame(same_jpeg, 320, 200, 0, meta={"password": True})
+
+        async def collect_assistant(assistant, q, frame=None):
+            return [line async for line in assistant.stream_turn(q, system_prompt="analyst", frame=frame)]
+
+        # 1. Start a streaming root turn, then launch 3 concurrent forked consults mid-stream on ONE worker.
+        stream = planner.stream_turn("Check three items", system_prompt="ROOT PROMPT", frame=active_frame)
+        root_next = asyncio.create_task(anext(stream))
+        while len(transports) < 1 or not transports[0].sent:
+            await asyncio.sleep(0)
+        root_req = transports[0].sent[0]
+        assert root_req["type"] == "prompt"
+        assert len(root_req["images"]) == 1
+        await transports[0].inbox.put({"type": "response", "id": root_req["id"], "success": True, "workerId": "w-1"})
+        await transports[0].inbox.put(
+            {"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": 'consult "Q1"\n'}}
+        )
+        assert await root_next == 'consult "Q1"'
+
+        a1, a2, a3 = planner.assistant(), planner.assistant(), planner.assistant()
+        t1 = asyncio.create_task(collect_assistant(a1, "Q1", active_frame))
+        t2 = asyncio.create_task(collect_assistant(a2, "Q2", pw_frame))
+        t3 = asyncio.create_task(collect_assistant(a3, "Q3", other_frame))
+        while len(transports[0].sent) < 4:
+            await asyncio.sleep(0)
+
+        assert len(transports) == 1
+        fk1, fk2, fk3 = transports[0].sent[1:4]
+        assert fk1["type"] == "fork_turn" and fk1["inheritContext"] is True and "systemPrompt" not in fk1
+        assert "images" not in fk1 and fk1["hasFrame"] is True  # deduplicated active frame
+        assert "images" not in fk2 and fk2["hasFrame"] is False  # password frame withheld
+        assert len(fk3["images"]) == 1 and fk3["hasFrame"] is True  # distinct non-password frame sent
+
+        # Reply out of order: Q3 finishes, Q2 is cancelled (per-fork abort), Q1 finishes.
+        await transports[0].inbox.put(
+            {
+                "type": "fork_result",
+                "id": fk3["id"],
+                "forkId": fk3["forkId"],
+                "ok": True,
+                "text": "Ans-3",
+                "usage": {"input": 50, "cacheRead": 1200, "output": 10},
+                "images": 1,
+                "workerId": "w-1",
+            }
+        )
+        assert await t3 == ["Ans-3"]
+        assert a3.last_metrics.input_tokens == 1250 and a3.last_metrics.cached_tokens == 1200
+
+        t2.cancel()
+        try:
+            await t2
+        except asyncio.CancelledError:
+            pass
+        assert any(m.get("type") == "abort" and m.get("id") == fk2["id"] for m in transports[0].sent)
+
+        await transports[0].inbox.put(
+            {
+                "type": "fork_result",
+                "id": fk1["id"],
+                "forkId": fk1["forkId"],
+                "ok": True,
+                "text": "Ans-1",
+                "usage": {"input": 40, "cacheRead": 1200, "output": 8},
+                "images": 1,
+                "workerId": "w-1",
+            }
+        )
+        assert await t1 == ["Ans-1"]
+        assert a1.last_metrics.worker_id == "w-1"
+
+        # Finish the root streaming turn cleanly on the same worker.
+        await transports[0].inbox.put(
+            {"type": "message_end", "message": {"usage": {"input": 100, "output": 20}, "images": 1}}
+        )
+        await transports[0].inbox.put({"type": "agent_settled"})
+        assert [line async for line in stream] == []
+
+        # 2. Speculative branching: run two forks, adopt the winner, release the loser, and continue streaming.
+        b_win = planner.branch()
+        b_lose = planner.branch()
+        ask_win = asyncio.create_task(b_win.ask("Explore option A"))
+        ask_lose = asyncio.create_task(b_lose.ask("Explore option B"))
+        while sum(1 for m in transports[0].sent if m.get("type") == "fork_turn") < 5:
+            await asyncio.sleep(0)
+        b_msgs = [m for m in transports[0].sent if m.get("type") == "fork_turn"][3:5]
+        assert all(m["keep"] is True for m in b_msgs)
+        await transports[0].inbox.put(
+            {"type": "fork_result", "id": b_msgs[0]["id"], "forkId": b_msgs[0]["forkId"], "ok": True, "text": "Winner"}
+        )
+        await transports[0].inbox.put(
+            {"type": "fork_result", "id": b_msgs[1]["id"], "forkId": b_msgs[1]["forkId"], "ok": True, "text": "Loser"}
+        )
+        assert await ask_win == "Winner"
+        assert await ask_lose == "Loser"
+
+        adopt_task = asyncio.create_task(b_win.adopt())
+        while not any(m.get("type") == "adopt_fork" for m in transports[0].sent):
+            await asyncio.sleep(0)
+        adopt_msg = next(m for m in transports[0].sent if m.get("type") == "adopt_fork")
+        assert adopt_msg["forkId"] == b_win.fork_id
+        await transports[0].inbox.put(
+            {
+                "type": "fork_response",
+                "id": adopt_msg["id"],
+                "success": True,
+                "forkId": b_win.fork_id,
+                "workerId": "w-1",
+            }
+        )
+        res = await adopt_task
+        assert res["success"] is True and b_win.adopted is True
+
+        rel_task = asyncio.create_task(b_lose.close())
+        while not any(m.get("type") == "release_fork" for m in transports[0].sent):
+            await asyncio.sleep(0)
+        rel_msg = next(m for m in transports[0].sent if m.get("type") == "release_fork")
+        assert rel_msg["forkId"] == b_lose.fork_id
+        await transports[0].inbox.put({"type": "fork_response", "id": rel_msg["id"], "success": True})
+        await rel_task
+
+        # Closing an already-adopted branch is a no-op (must NOT release the active conversation).
+        await b_win.close()
+        assert sum(1 for m in transports[0].sent if m.get("type") == "release_fork") == 1
+
+        # 3. Error propagation on a fork turn.
+        a_err = planner.assistant()
+        t_err = asyncio.create_task(collect_assistant(a_err, "Fail me"))
+        while sum(1 for m in transports[0].sent if m.get("type") == "fork_turn") < 6:
+            await asyncio.sleep(0)
+        err_msg = [m for m in transports[0].sent if m.get("type") == "fork_turn"][5]
+        await transports[0].inbox.put(
+            {
+                "type": "fork_result",
+                "id": err_msg["id"],
+                "forkId": err_msg["forkId"],
+                "ok": False,
+                "error": "rate_limit",
+            }
+        )
+        try:
+            await t_err
+            raise AssertionError("expected ProviderError")
+        except ProviderError as exc:
+            assert "rate_limit" in str(exc)
+
+        # 4. Warm-isolated mode keeps inheritContext=False and passes systemPrompt cleanly.
+        planner.helper_mode = "warm"
+        a_warm = planner.assistant()
+        t_warm = asyncio.create_task(collect_assistant(a_warm, "Isolated Q"))
+        while sum(1 for m in transports[0].sent if m.get("type") == "fork_turn") < 7:
+            await asyncio.sleep(0)
+        warm_msg = [m for m in transports[0].sent if m.get("type") == "fork_turn"][6]
+        assert warm_msg["inheritContext"] is False and warm_msg["systemPrompt"] == "analyst"
+        await transports[0].inbox.put(
+            {"type": "fork_result", "id": warm_msg["id"], "forkId": warm_msg["forkId"], "ok": True, "text": "Iso"}
+        )
+        assert await t_warm == ["Iso"]
+        assert len(transports) == 1
+
+        await planner.close()
+        assert transports[0].closed is True
+
+    asyncio.run(run())

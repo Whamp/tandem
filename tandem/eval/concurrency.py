@@ -24,6 +24,7 @@ from freefall.elements import ElementTable
 from freefall.safety.killswitch import KillSwitch
 from freefall.types import Frame
 from tandem.continuous import ContinuousLoop
+from tandem.durable_planner import HELPER_MODES
 from tandem.eval.vision_cost import estimate
 from tandem.eval.vm.compare import MODELS, create_planner
 from tandem.native_apps import CalendarProvider, DoneProvider, EmailProvider, SpotifyProvider
@@ -32,7 +33,7 @@ from tandem.native_hub import NativeHub
 from tandem.native_signal import SignalProvider
 from tandem.screen import Snapshot
 from tandem.t3 import T3Code
-from tandem.usage import totals
+from tandem.usage import token_counts, totals
 
 # Realistic heterogeneous latencies (seconds) per desktop app adapter.
 APP_SPECS: dict[str, dict[str, Any]] = {
@@ -164,7 +165,7 @@ SUBAGENT_TIERS: dict[str, int] = {
     "subagents-6": 6,
 }
 
-ALL_SCENARIOS = (*READ_TIERS.keys(), *SUBAGENT_TIERS.keys(), "skydive-brief")
+ALL_SCENARIOS = (*READ_TIERS.keys(), *SUBAGENT_TIERS.keys(), "skydive-brief", "fork-context", "fork-continue")
 
 
 class TimedFixtureApp:
@@ -618,7 +619,166 @@ def grade_mixed_run(
     )
 
 
-async def run_scenario(planner: Any, route: str, scenario: str, *, serial: bool = False) -> dict[str, Any]:
+def _build_fork_context_scenario(gate: asyncio.Semaphore | None):
+    keys = ("calendar", "email", "done", "t3")
+    apps = [TimedFixtureApp(k, gate=gate) for k in keys]
+    req1 = (
+        "Hey Tandem, read today's calendar, recent email, open Done cards, and T3 projects in parallel right now, "
+        "then briefly confirm you have them."
+    )
+    req2 = (
+        "Without re-reading any apps, launch two parallel read-only subagents (consult) using brief questions that "
+        "do NOT copy the earlier facts into the question text (your subagents fork this conversation and already "
+        "see earlier turns): first ask a subagent which room Launch sync is in and what the email blocker is; "
+        "second ask a subagent who owns the open Done card and what the active T3 project name is. "
+        "Report both subagents' answers."
+    )
+    return apps, [req1, req2], keys
+
+
+def grade_fork_context_run(traces: list[dict[str, Any]], apps: list[TimedFixtureApp]) -> dict[str, Any]:
+    second = traces[-1].get("summary", "").lower()
+    expected = ("redwood", "webhook timeout", "priya", "aurora")
+    missing = [tok for tok in expected if tok not in second]
+    turn2_reads = sum(
+        1 for t in traces[-1]["ticks"] for s in t.get("reads", []) if not str(s.get("source", "")).startswith("helper:")
+    )
+    turn2_helpers = len(traces[-1].get("helpers", []))
+    outcomes_ok = all(t["outcome"] == "done" for t in traces)
+    correct = not missing and turn2_reads == 0 and turn2_helpers >= 2 and outcomes_ok
+    ticks = [t for tr in traces for t in tr["ticks"]]
+    workers = {t["worker_id"] for t in ticks}
+    one_worker = len(workers) == 1 and None not in workers
+    same_turn = same_turn_sources(traces[-1]["ticks"], required_sources=set(), min_helpers=2)
+    overlap = shared_overlap_ms(traces[-1]["ticks"], required_sources=set(), min_helpers=2)
+    peak = max((t["parallel_peak"] for t in traces[-1]["ticks"]), default=0)
+    return dict(
+        correct=correct,
+        missing=missing,
+        turn2_reads=turn2_reads,
+        turn2_helpers=turn2_helpers,
+        one_worker=one_worker,
+        same_turn_all=same_turn,
+        overlap_ms=overlap,
+        peak=peak,
+        app_calls={a.key: a.calls for a in apps},
+        passed=correct and one_worker and same_turn and peak >= 2,
+    )
+
+
+async def run_fork_continue(planner: Any, route: str) -> dict[str, Any]:
+    """Benchmark concurrent speculative Pi Durable branches, adopting the winner and continuing on it."""
+    system_prompt = (
+        "You are Tandem, a concise desktop planner. Follow instructions directly and answer briefly in plain text."
+    )
+    calls: list[dict[str, Any]] = []
+    workers: set[str | None] = set()
+    wall_start = perf_counter()
+    try:
+        # Turn 1: establish pre-fork session facts on the root conversation.
+        t0 = perf_counter()
+        _ = [
+            line
+            async for line in planner.stream_turn(
+                "Session context: project codename is ORBIT-42 and vendor budget cap is $2,600. Reply READY.",
+                system_prompt=system_prompt,
+            )
+        ]
+        t1_ms = round((perf_counter() - t0) * 1000)
+        m1 = planner.last_metrics
+        workers.add(m1.worker_id)
+        calls.append({**token_counts(m1), "elapsed_ms": t1_ms, "phase": "root"})
+
+        # Fork two speculative branches concurrently from the root conversation.
+        branch_win = planner.branch()
+        branch_lose = planner.branch()
+
+        async def run_branch(branch, prompt: str) -> tuple[str, int, int]:
+            s = perf_counter()
+            reply = await branch.ask(prompt)
+            e = perf_counter()
+            return reply, round((s - wall_start) * 1000), round((e - wall_start) * 1000)
+
+        (win_reply, ws, we), (lose_reply, ls, le) = await asyncio.gather(
+            run_branch(
+                branch_win,
+                "Speculative branch A (tag DECISION-BETA-77): compute Vendor Beta (12 seats * $34/mo * 6 mo + $95 setup). "
+                "State whether it fits the session budget cap and include the exact dollar total and tag.",
+            ),
+            run_branch(
+                branch_lose,
+                "Speculative branch B (tag REJECTED-GAMMA-99): compute Vendor Gamma (18 seats * $24/mo * 6 mo + $198 setup). "
+                "State whether it fits the session budget cap and include the exact dollar total and tag.",
+            ),
+        )
+        fork_overlap_ms = max(0, min(we, le) - max(ws, ls))
+        for label, branch in (("fork_win", branch_win), ("fork_lose", branch_lose)):
+            workers.add(branch.last_metrics.worker_id)
+            calls.append(
+                {**token_counts(branch.last_metrics), "elapsed_ms": branch.last_metrics.turn_ms, "phase": label}
+            )
+
+        # Adopt the winning branch (Beta = $2543 <= $2600) and release the rejected sibling branch.
+        t_adopt = perf_counter()
+        await branch_win.adopt()
+        adopt_ms = round((perf_counter() - t_adopt) * 1000)
+        await branch_lose.close()
+
+        # Continue directly on the adopted fork via normal stream_turn()!
+        t2 = perf_counter()
+        continued_lines = [
+            line
+            async for line in planner.stream_turn(
+                "Continuing on the chosen branch: state the project codename, the adopted decision tag, "
+                "and the exact adopted vendor total in dollars. Mention any other decision tags you see in this conversation, "
+                "or write NONE if none.",
+                system_prompt=system_prompt,
+            )
+        ]
+        t2_ms = round((perf_counter() - t2) * 1000)
+        m2 = planner.last_metrics
+        workers.add(m2.worker_id)
+        calls.append({**token_counts(m2), "elapsed_ms": t2_ms, "phase": "continued"})
+    finally:
+        await planner.close()
+
+    wall_ms = round((perf_counter() - wall_start) * 1000)
+    continued = _normalize_money(" ".join(continued_lines))
+    missing = [tok for tok in ("orbit-42", "decision-beta-77", "2543") if tok not in continued]
+    no_leak = "rejected-gamma-99" not in continued and "2790" not in continued
+    one_worker = len(workers) == 1 and None not in workers
+    correct = (
+        not missing and no_leak and "2543" in _normalize_money(win_reply) and "2790" in _normalize_money(lose_reply)
+    )
+    rate_key = "pi" if route == "terra" else route
+    costs = [estimate(rate_key, c) for c in calls]
+    return {
+        "study": "concurrency",
+        "scenario": "fork-continue",
+        "route": route,
+        "mode": "fork-continue",
+        "correct": correct,
+        "missing": missing,
+        "no_leak": no_leak,
+        "one_worker": one_worker,
+        "fork_overlap_ms": fork_overlap_ms,
+        "adopt_ms": adopt_ms,
+        "passed": correct and one_worker and fork_overlap_ms > 0,
+        "wall_ms": wall_ms,
+        "request_ms": [t1_ms, max(we - ws, le - ls), t2_ms],
+        "planner_calls": 2,
+        "helpers": 2,
+        "helper_ms": [we - ws, le - ls],
+        "usage": totals(calls),
+        "base_usd": None if None in costs else round(sum(costs), 8),
+    }
+
+
+async def run_scenario(
+    planner: Any, route: str, scenario: str, *, serial: bool = False, helper_mode: str = "fork"
+) -> dict[str, Any]:
+    if scenario == "fork-continue":
+        return await run_fork_continue(planner, route)
     gate = asyncio.Semaphore(1) if serial else None
     active_planner = SerializedPlannerProxy(planner, gate) if (serial and gate is not None) else planner
     surface = FakeDesktopSurface()
@@ -632,6 +792,8 @@ async def run_scenario(planner: Any, route: str, scenario: str, *, serial: bool 
         opts, requests = _build_subagent_scenario(scenario)
     elif scenario == "skydive-brief":
         apps, opts, requests, _ = _build_mixed_scenario(gate)
+    elif scenario == "fork-context":
+        apps, requests, _ = _build_fork_context_scenario(gate)
     else:
         raise ValueError(f"Unknown scenario: {scenario}")
 
@@ -715,14 +877,17 @@ async def run_scenario(planner: Any, route: str, scenario: str, *, serial: bool 
         grade = grade_read_run(scenario, traces, apps)
     elif scenario in SUBAGENT_TIERS:
         grade = grade_subagent_run(scenario, traces, opts)
+    elif scenario == "fork-context":
+        grade = grade_fork_context_run(traces, apps)
     else:
         grade = grade_mixed_run(traces, apps, opts, surface, turn1_buffer)
 
+    mode = "serial" if serial else f"{helper_mode}-helpers"
     return {
         "study": "concurrency",
         "scenario": scenario,
         "route": route,
-        "mode": "serial" if serial else "unlimited",
+        "mode": mode,
         **grade,
         "wall_ms": wall_ms,
         "request_ms": [t["total_after_detection_ms"] for t in traces],
@@ -739,10 +904,20 @@ def main() -> None:
     parser.add_argument("--planner", choices=sorted(set(MODELS) - {"scripted"}), required=True)
     parser.add_argument("--scenario", choices=ALL_SCENARIOS, required=True)
     parser.add_argument("--serial", action="store_true", help="Serialize fixture apps and helpers for comparison")
+    parser.add_argument(
+        "--helper-mode",
+        choices=HELPER_MODES,
+        default="fork",
+        help="Subagent execution mode: fork (in-process Pi Durable fork), warm (in-process isolated), or cold (new Node process)",
+    )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as cwd:
         planner = create_planner(args.planner, cwd, image_history=1 if args.scenario == "skydive-brief" else 0)
-        result = asyncio.run(run_scenario(planner, args.planner, args.scenario, serial=args.serial))
+        if hasattr(planner, "helper_mode"):
+            planner.helper_mode = args.helper_mode
+        result = asyncio.run(
+            run_scenario(planner, args.planner, args.scenario, serial=args.serial, helper_mode=args.helper_mode)
+        )
     print(json.dumps(result))
 
 

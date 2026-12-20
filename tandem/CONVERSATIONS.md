@@ -518,3 +518,79 @@ and zero rate-limit or helper errors.
 - **Limits:** Single trial per cell on synthetic app fixtures and a simulated
   Write surface, excluding live microphone capture and real external API rate
   limits. API USD values are base-rate estimates (Terra is subscription-billed).
+
+### In-process Pi Durable forking and continuing from a fork
+
+```sh
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner go-fast --scenario fork-context --helper-mode fork
+agent-vault-run .venv/bin/python -m tandem.eval.concurrency --planner standard --scenario fork-continue --helper-mode fork
+.venv/bin/python -m tandem.eval.concurrency --planner terra --scenario subagents-6 --helper-mode fork
+```
+
+Spawning a fresh `node worker.mjs` per `consult` added ~90 ms of local boot
+overhead on DeepSeek routes and ~485 ms on OpenAI Terra (plus uncached prompt
+prefixes and zero conversation context). Consolidating all helper and branch
+execution into the single root `worker.mjs` `Harness` via Pi Durable's native
+`Conversation.fork()` takes ~1 ms per fork with zero extra Node processes,
+preserves per-conversation `UsageDoc` compaction accounting, shares the parent's
+system prompt and OpenAI `prompt_cache_key`, and supports `adopt_fork` to
+continue the main session directly from a chosen fork.
+
+Paired live runs across all three planners (36 rows appended to
+[concurrency.jsonl](eval/replays/concurrency.jsonl)) compared `fork` (in-process
+Pi Durable fork, default), `warm` (in-process isolated conversation), and `cold`
+(separate Node process per helper), plus two fork-specific scenarios:
+
+- **`fork-context`:** Turn 1 reads Calendar, Email, Done, and T3; Turn 2 asks
+  two parallel `consult` subagents about those earlier facts without repeating
+  them in the question text.
+- **`fork-continue`:** Runs Turn 1 on the root conversation (`ORBIT-42`,
+  `$2,600` budget cap), forks two speculative vendor-evaluation branches
+  concurrently, calls `adopt()` on the winning branch (`DECISION-BETA-77`,
+  `$2,543`), releases the rejected sibling branch (`REJECTED-GAMMA-99`, `$2,790`),
+  and continues with normal `stream_turn()` on the adopted fork.
+
+#### Helper mode comparison (Turn 1 / total wall time, median `helper_ms`, cache ratio, base USD)
+
+| Planner | Scenario | `cold` (new Node) | `warm` (in-process isolated) | `fork` (in-process Pi Durable fork) |
+| --- | --- | --- | --- | --- |
+| Go Fast | `subagents-6` | 2.71 / 3.21 s · 804 ms · 65% · $0.00187 | 2.25 / 2.86 s · 666 ms · 61% · $0.00228 | 2.56 / 3.02 s · **652 ms** · **82%** · $0.00230 |
+| Go Fast | `skydive-brief` | 5.21 / 6.50 s · 787 ms · 81% · $0.00401 | 4.00 / 5.32 s · 1,194 ms · 79% · $0.00323 | **3.10** / 5.63 s · **533 ms** · 75% · $0.00368 |
+| Fireworks Standard | `subagents-6` | 4.08 / 5.29 s · 1,048 ms · 64% · $0.00109 | 4.31 / 5.23 s · 823 ms · 46% · $0.00106 | **3.77 / 4.55 s** · 964 ms · **79%** · $0.00116 |
+| Fireworks Standard | `skydive-brief` | 6.26 / 8.43 s · 1,367 ms · 76% · $0.00147 | 5.72 / 8.53 s · 831 ms · 76% · $0.00146 | 6.47 / 8.73 s · **926 ms** · **82%** · $0.00148 |
+| Terra | `subagents-6` | 11.99 / 13.23 s · 2,248 ms · 33% · $0.00554 | 10.28 / 12.39 s · 1,588 ms · 33% · $0.00538 | **8.71 / 10.54 s** · **1,219 ms** · **54%** · $0.00699 |
+| Terra | `skydive-brief` | 11.07 / 14.77 s · 2,391 ms · 67% · $0.00824 | 10.30 / 13.91 s · 1,628 ms · 51% · $0.01091 | **9.29 / 12.70 s** · **1,372 ms** · 31% · $0.01821 |
+
+#### Context inheritance (`fork-context`) and speculative continuation (`fork-continue`)
+
+| Planner | `fork-context` (`warm` isolated) | `fork-context` (`fork`) | `fork-continue` (speculative branch + `adopt`) |
+| --- | --- | --- | --- |
+| Go Fast | **Failed** (0/4 facts) · 3.78 s · $0.00156 | **Passed (4/4)** · **3.29 s** · 78% cached · **$0.00124** | **Passed** · `adopt` 1 ms · overlap 583 ms · 1.98 s · no leak · $0.00062 |
+| Fireworks Standard | Retried 6 helpers · 10.10 s · $0.00130 | **Passed (2 helpers)** · **5.32 s** · 79% cached · **$0.00065** | **Passed** · `adopt` 1 ms · overlap 1,153 ms · 3.16 s · no leak · $0.00035 |
+| Terra | 16.47 s · helper med 3,794 ms · $0.00357 | **Passed (2 helpers)** · **11.16 s** · helper med **1,322 ms** · 61% cached · $0.00552 | **Passed** · `adopt` 1 ms · overlap 1,978 ms · 11.35 s · no leak · $0.00135 |
+
+#### Key findings
+
+- **Every `fork` and `fork-continue` run passed (15/15 across all three planners).**
+- **Eliminating cold Node boots cut Terra helper latency in half:** Median
+  `helper_ms` on Terra dropped from 2,248–2,391 ms (`cold`) to 1,219–1,372 ms
+  (`fork`), cutting `subagents-6` Turn 1 by 3.28 s and `skydive-brief` Turn 1 by
+  1.78 s.
+- **Inherited context makes subagents faster and cheaper when questions reference
+  the conversation:** On `fork-context`, stateless `warm` helpers failed outright
+  on Go Fast (0/4 facts) and forced Fireworks Standard into 6 retry helpers
+  (1.90× slower, 2.0× cost), while `fork` passed cleanly in 2 helpers on all
+  three routes.
+- **Continuing from a fork takes ~1 ms with zero branch leakage:** On
+  `fork-continue`, all three planners ran both speculative branches concurrently,
+  promoted the winning branch in 1 ms on the same worker, recalled both pre-fork
+  and winning-branch facts on the next `stream_turn()`, and never leaked the
+  rejected sibling branch.
+- **Honest cost trade-off on Turn-1 visual forks with Terra:** When `skydive-brief`
+  forks mid-stream on Turn 1 *before* OpenAI has finished caching the first
+  visual prompt, the three concurrent forks can miss OpenAI's cache and increase
+  input token spend ($0.0182 vs $0.0109 `warm` on Terra). On DeepSeek routes
+  (Go Fast and Fireworks Standard), `fork` hit 75–82% cache and matched
+  isolated helper cost. Callers that need stateless zero-context analysis on
+  expensive visual Turn-1 prompts can pass `helper_mode="warm"` (still in-process
+  with 0 ms boot).

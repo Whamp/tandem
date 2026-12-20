@@ -153,13 +153,27 @@ After the switch, the planner gets the new view before targeting an input.
 A popup or redirect must never inherit a pending keystroke.
 
 Pi Durable can launch multiple read-only subagents concurrently per batch via
-`consult "self-contained question"`, with no arbitrary subagent ceiling. A
-helper uses the same model and
-reasoning setting, with just the question and the eligible current frame.
-It returns untrusted text and cannot operate the desktop. With explicit
-`--jev-screen`, the planner can use `inspect` alongside these reads to ask
-Jev about a blocking dialog, input focus and completion in one request.
-The answers are advisory. No confidence score grants permission to act.
+`consult "question"`, with no arbitrary subagent ceiling. By default
+(`helper_mode="fork"`), each subagent runs as an in-process Pi Durable
+`Conversation.fork()` inside the single root `worker.mjs` `Harness` (~1 ms, no
+second Node process). Forked subagents keep the parent's system prompt and
+OpenAI `prompt_cache_key` so providers reuse the warm prompt cache while
+inheriting prior conversation context. Active frames already sent on the
+current turn are reused without duplicating image payloads, and password-marked
+frames strip all images (`hasFrame=false`). Per-conversation `UsageDoc` and
+hook state keep compaction accounting isolated from concurrent forks, and
+`abort` cancels a single fork by ID without disturbing the active turn or
+sibling forks. It returns untrusted text and cannot operate the desktop.
+
+`DurablePlanner` also exposes persistent fork handles (`branch()` /
+`fork_turn(..., keep=True)`) and `adopt_fork(fork_id)` so Tandem can run
+concurrent speculative branches inside the same worker, promote a winning fork
+to become the active conversation (restoring root compaction and instructions),
+and continue normal streaming turns directly from that fork while releasing
+rejected sibling branches. With explicit `--jev-screen`, the planner can use
+`inspect` alongside these reads to ask Jev about a blocking dialog, input focus
+and completion in one request. The answers are advisory. No confidence score
+grants permission to act.
 
 Voice traces report the session and worker IDs, turn numbers, read spans,
 peak concurrency and usage for the planner, subagents and decisions.
